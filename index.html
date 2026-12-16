@@ -242,21 +242,43 @@ canvas.drawing{touch-action:none}
   // Photo : seule la position est jugée, pas le mouvement.
   function photo(p, { shot, view, hand, moment }) {
     const checks = [];
-    const add = (ok, joints, title, good, bad) => checks.push({ ok, joints, title, text: ok ? good : bad });
+    const add = (ok, joints, title, good, bad, value) => checks.push({ ok, joints, title, text: (ok ? good : bad) + (value ? ' (mesuré : ' + value + ')' : '') });
     const lead = hand === 'D' ? [11, 13, 15, 23, 25, 27] : [12, 14, 16, 24, 26, 28];
+    const trail = hand === 'D' ? [12, 14, 16, 24, 26, 28] : [11, 13, 15, 23, 25, 27];
+    const sh = mid(p[11], p[12]), hips = mid(p[23], p[24]), feet = mid(p[27], p[28]), hands = mid(p[15], p[16]);
+    const torso = dist(sh, hips), width = dist(p[11], p[12]);
+    const deg = v => Math.round(v) + '°';
+    const dir = Math.sign(p[lead[5]].x - p[trail[5]].x) || 1;
     if (moment === 'impact') {
-      if (view === 'face') add(angle(p[lead[0]], p[lead[1]], p[lead[2]]) > 150, lead.slice(0, 3), 'Bras avant', 'Il est bien tendu à l\'impact.', 'Il est plié à l\'impact. Laissez le bras avant s\'allonger vers la cible.');
+      if (view !== 'face') return null;
+      const arm = angle(p[lead[0]], p[lead[1]], p[lead[2]]);
+      add(arm > 160, lead.slice(0, 3), 'Bras avant', 'Il est bien tendu à l\'impact.', 'Il est plié à l\'impact. Laissez le bras avant s\'allonger vers la cible.', deg(arm));
+      const shift = (hips.x - feet.x) * dir / torso;
+      add(shift > .05, [23, 24], 'Appui à l\'impact', 'Le bassin est du côté de la jambe avant.', 'Le bassin reste au milieu ou en arrière. Passez le poids sur la jambe avant.');
+      add((p[0].x - hips.x) * dir < 0, [0], 'Tête à l\'impact', 'Elle reste en arrière du bassin.', 'La tête a dépassé le bassin vers la cible.');
     } else if (view === 'face') {
-      const r = dist(p[27], p[28]) / dist(p[11], p[12]);
-      const max = { chip: 1, approche: 1.3, putt: 1.3, swing: 1.8 }[shot];
-      add(r <= max && (shot !== 'swing' || r >= 1), [27, 28], 'Écartement des pieds', 'Adapté à ce coup.', r > max ? 'Les pieds sont trop écartés pour ce coup.' : 'Les pieds sont serrés pour un grand swing.');
+      const r = dist(p[27], p[28]) / width;
+      const [min, max] = { putt: [.6, 1.2], chip: [.3, .9], approche: [.6, 1.2], swing: [1.15, 1.7] }[shot];
+      add(r >= min && r <= max, [27, 28], 'Écartement des pieds', 'Adapté à ce coup.', r > max ? 'Les pieds sont trop écartés pour ce coup.' : 'Les pieds sont trop serrés pour ce coup.', r.toFixed(1) + ' fois la largeur des épaules');
+      const c = (hips.x - feet.x) / torso;
+      add(Math.abs(c) < .15, [23, 24], 'Équilibre', 'Le bassin est bien entre les pieds.', 'Le bassin est décalé sur un côté. Répartissez le poids.');
+      const s = angle(p[trail[0]], p[lead[0]], { x: p[lead[0]].x - dir * 100, y: p[lead[0]].y });
+      const lower = p[trail[0]].y - p[lead[0]].y;
+      add(shot === 'putt' ? s < 8 : lower > 0 && s < 20, [11, 12], 'Épaules', 'Leur inclinaison convient.', shot === 'putt' ? 'Les épaules ne sont pas de niveau.' : lower <= 0 ? 'L\'épaule arrière doit être un peu plus basse que l\'épaule avant.' : 'L\'épaule arrière est beaucoup trop basse.', deg(s));
     } else {
       const knee = angle(p[lead[3]], p[lead[4]], p[lead[5]]);
-      add(knee > 135 && knee < 172, lead.slice(3), 'Genoux à l\'adresse', 'Flexion correcte.', knee >= 172 ? 'Jambes trop raides. Fléchissez légèrement les genoux.' : 'Genoux trop fléchis. Redressez un peu les jambes.');
+      add(knee >= 145 && knee <= 168, lead.slice(3), 'Genoux à l\'adresse', 'Flexion correcte.', knee > 168 ? 'Jambes trop raides. Fléchissez légèrement les genoux.' : 'Genoux trop fléchis. Redressez un peu les jambes.', deg(knee));
       const l = lean(p);
-      add(l >= 20 && l <= 50, [11, 12, 23, 24], 'Posture à l\'adresse', 'Le buste est bien incliné.', l < 20 ? 'Buste trop droit. Penchez-vous depuis les hanches.' : 'Buste trop penché. Redressez-vous un peu.');
+      const [min, max] = shot === 'swing' ? [28, 45] : [25, 48];
+      add(l >= min && l <= max, [11, 12, 23, 24], 'Posture à l\'adresse', 'Le buste est bien incliné.', l < min ? 'Buste trop droit. Penchez-vous depuis les hanches.' : 'Buste trop penché. Redressez-vous un peu.', deg(l));
+      const ear = mid(p[7], p[8]), neck = angle(ear, sh, hips);
+      add(neck > 140, [0, 11, 12], 'Nuque', 'La tête prolonge bien le dos.', 'La tête tombe vers le sol. Relevez un peu le menton.', deg(neck));
+      if (shot !== 'putt') {
+        const reach = Math.abs(hands.x - sh.x) / torso;
+        add(reach < .4, [13, 14, 15, 16], 'Bras à l\'adresse', 'Les mains pendent sous les épaules.', 'Les mains sont loin de l\'aplomb des épaules. Laissez les bras pendre.');
+      }
     }
-    return checks.length ? { phases: { address: 0, top: 0, impact: 0 }, checks } : null;
+    return { phases: { address: 0, top: 0, impact: 0 }, checks };
   }
 
   root.GolfAnalyse = { analyse, phases, modele, photo };
@@ -272,6 +294,10 @@ const layer = document.createElement('canvas'), lx = layer.getContext('2d');
 const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
 const VIEWS = { face: 'De face', axe: 'De derrière' };
 const PRIORITY = [
+  ['Nuque', 'Dix adresses devant un miroir, de profil, en gardant la nuque dans le prolongement du dos.'],
+  ['Bras à l\'adresse', 'Penchez-vous, laissez les bras tomber, puis joignez les mains là où elles pendent.'],
+  ['Équilibre', 'À l\'adresse, balancez-vous d\'un pied à l\'autre puis arrêtez-vous au milieu.'],
+  ['Épaules', 'Placez un club en travers des épaules devant un miroir et vérifiez leur inclinaison.'],
   ['Appui', 'Faites dix coups lents en finissant tout le poids sur la jambe avant, talon arrière levé.'],
   ['Posture', 'Placez les fesses contre un mur ou un sac à l\'adresse et gardez le contact pendant dix mouvements à vide.'],
   ['Bras avant', 'Faites dix demi-mouvements avec une serviette coincée sous les deux aisselles, sans la lâcher.'],
@@ -393,7 +419,7 @@ function summary() {
   const card = el('div', '', 'card prio');
   if (bad.length) {
     card.append(el('strong', '🎯 Priorité : ' + bad[0].title), el('p', bad[0].text), el('p', 'Exercice : ' + PRIORITY[rank(bad[0])][1]));
-  } else card.append(el('strong', '👏 Aucun défaut sur les points vérifiés.'), el('p', 'Cela ne juge ni le club, ni le contact avec la balle.'));
+  } else card.append(el('strong', '👏 Aucun défaut sur les ' + all.length + ' points vérifiés.'), el('p', 'Cela ne juge ni le club, ni le contact avec la balle.'));
   $('priority').replaceChildren(card);
   $('advice').replaceChildren(...all.sort((a, b) => a.ok - b.ok).map(c =>
     el('div', (c.ok ? '✅ ' : '🔴 ') + c.title + ' (' + VIEWS[c.view].toLowerCase() + ') — ' + c.text, 'card' + (c.ok ? '' : ' bad'))));
