@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Swing IA">
+<title>Golf Swing IA</title>
+<style>
+body{margin:0;font-family:-apple-system,system-ui,sans-serif;background:#0f1f17;color:#f2f5f3}
+main{max-width:640px;margin:auto;padding:16px}
+h1{font-size:1.5rem;margin:8px 0}
+label{display:block;margin:12px 0 4px;font-weight:600}
+select,input,button{width:100%;box-sizing:border-box;font-size:1rem;padding:12px;border-radius:10px;border:1px solid #456;background:#fff;color:#111}
+button{margin-top:12px;background:#2e8b57;color:#fff;border:0;font-weight:700}
+button:disabled{opacity:.5}
+canvas,img{width:100%;border-radius:10px;margin-top:12px;background:#000}
+.card{padding:12px;border-radius:10px;margin-top:10px;background:#183026;border-left:6px solid #3ccf7a}
+.card.bad{border-color:#ff3b30}
+#status{margin-top:10px}
+small{opacity:.75;display:block;margin-top:16px}
+a{color:#8fe3b3}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>⛳ Golf Swing IA</h1>
+<label for="shot">Coup</label>
+<select id="shot"><option value="swing">Grand swing</option><option value="approche">Approche / pitch</option><option value="chip">Chip (petit jeu)</option><option value="putt">Putt</option></select>
+<label for="view">Caméra</label>
+<select id="view"><option value="face">De face</option><option value="axe">De derrière (regard vers la cible)</option></select>
+<label for="hand">Joueur</label>
+<select id="hand"><option value="D">Droitier</option><option value="G">Gaucher</option></select>
+<label for="file">Vidéo d'un seul coup (15 secondes maximum)</label>
+<input id="file" type="file" accept="video/*">
+<button id="go" disabled>Analyser</button>
+<div id="status" role="status"></div>
+<video id="video" playsinline muted preload="auto" hidden></video>
+<section id="result" hidden>
+<label><input type="checkbox" id="ghost" checked style="width:auto"> Afficher le modèle en transparence (bleu)</label>
+<canvas id="canvas"></canvas>
+<button id="replay">Revoir la vidéo corrigée</button>
+<button id="save">Créer la vidéo à enregistrer</button>
+<div id="download"></div>
+<h2>Analyse</h2>
+<div id="advice"></div>
+<h2>Images clés</h2>
+<div id="keys"></div>
+</section>
+<small>La vidéo reste sur votre téléphone. Les conseils viennent de repères indicatifs calculés à partir d'une seule caméra : ils ne remplacent pas un enseignant de golf. Le club et la balle ne sont pas analysés.</small>
+</main>
+<script>
+// Analyse des points du corps (indices MediaPipe Pose). Coordonnées en pixels.
+(function (root) {
+  const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const angle = (a, b, c) => {
+    let d = Math.abs(Math.atan2(a.y - b.y, a.x - b.x) - Math.atan2(c.y - b.y, c.x - b.x)) * 180 / Math.PI;
+    return d > 180 ? 360 - d : d;
+  };
+  const lean = p => { const s = mid(p[11], p[12]), h = mid(p[23], p[24]); return Math.atan2(Math.abs(s.x - h.x), h.y - s.y) * 180 / Math.PI; };
+
+  function phases(frames) {
+    const hands = frames.map(f => mid(f.p[15], f.p[16]));
+    const speed = hands.map((h, i) => i ? dist(h, hands[i - 1]) / Math.max(frames[i].t - frames[i - 1].t, .001) : 0);
+    const torso = dist(mid(frames[0].p[11], frames[0].p[12]), mid(frames[0].p[23], frames[0].p[24]));
+    const smooth = speed.map((_, i) => ((speed[i - 1] || 0) + speed[i] + (speed[i + 1] || 0)) / 3);
+    // Descente : la plus forte vitesse des mains vers le bas
+    let fast = -1, best = 0;
+    for (let i = 1; i < frames.length; i++) {
+      if (hands[i].y > hands[i - 1].y && smooth[i] > best) { best = smooth[i]; fast = i; }
+    }
+    if (fast < 0 || best < torso * .4) return null;
+    let top = fast;
+    while (top > 0 && hands[top - 1].y <= hands[top].y + torso * .02) top--;
+    let address = top;
+    while (address > 0 && !(smooth[address] < best * .08 && hands[address].y > hands[top].y + torso * .2)) address--;
+    let impact = fast;
+    while (impact + 1 < frames.length && hands[impact + 1].y >= hands[impact].y) impact++;
+    return (address < top && top < impact) ? { address, top, impact } : null;
+  }
+
+  function putt(frames, { view, hand }) {
+    const A0 = frames[0].p;
+    const torso = dist(mid(A0[11], A0[12]), mid(A0[23], A0[24]));
+    const n = frames.length, checks = [];
+    const add = (ok, joints, title, good, bad) => checks.push({ ok, joints, title, text: ok ? good : bad });
+    let ph, dir, amp;
+    if (view === 'face') {
+      dir = Math.sign(A0[hand === 'D' ? 27 : 28].x - A0[hand === 'D' ? 28 : 27].x) || 1;
+      const x0 = mid(A0[15], A0[16]).x;
+      const s = frames.map(f => (mid(f.p[15], f.p[16]).x - x0) * dir / torso);
+      // Traversée : le plus grand mouvement vers la cible après un recul
+      let low = 0, top = 0, end = 0, gain = 0;
+      s.forEach((v, i) => { if (v < s[low]) low = i; if (v - s[low] > gain) { gain = v - s[low]; top = low; end = i; } });
+      let address = top;
+      while (address > 0 && s[address] < -.02) address--;
+      let impact = top;
+      while (impact < end && s[impact] < s[address]) impact++;
+      amp = { back: s[address] - s[top], through: s[end] - s[address] };
+      if (!(amp.back > .08 && amp.through > 0 && address < top && top < impact)) return null;
+      ph = { address, top, impact, end };
+    } else {
+      ph = { address: 0, top: Math.floor(n / 2), impact: n - 1, end: n - 1 };
+    }
+    const A = frames[ph.address].p, part = frames.slice(ph.address, ph.end + 1);
+    const move = f => Math.max(...part.map(q => dist(f(q.p), f(A)))) / torso;
+    add(move(p => p[0]) < .12, [0], 'Tête immobile', 'Elle reste stable.', 'Elle bouge pendant le putt. Attendez la fin du geste avant de regarder la balle partir.');
+    if (view === 'face') {
+      add(move(p => mid(p[23], p[24])) < .1, [23, 24], 'Bas du corps', 'Le bassin reste calme.', 'Le bassin bouge. Faites le mouvement avec les épaules.');
+      const w = hand === 'D' ? [11, 13, 15] : [12, 14, 16];
+      const elbow = f => angle(f.p[w[0]], f.p[w[1]], f.p[w[2]]);
+      add(Math.max(...part.map(f => Math.abs(elbow(f) - elbow(frames[ph.address])))) < 20, w, 'Bras avant', 'Sa forme reste constante.', 'Il se plie ou se tend pendant le putt. Gardez le même triangle bras et épaules.');
+      add(amp.through >= amp.back * .8, [15, 16], 'Traversée', 'Aussi longue que le recul, ou plus.', 'La traversée est plus courte que le recul. Ne freinez pas à l\'impact.');
+      const r = (frames[ph.top].t - frames[ph.address].t) / (frames[ph.impact].t - frames[ph.top].t);
+      add(r >= 1.5 && r <= 2.7, [15, 16], 'Rythme (' + r.toFixed(1) + ' pour 1)', 'Proche du repère de 2 pour 1.', r < 1.5 ? 'Le recul est rapide par rapport au retour. Reculez plus calmement.' : 'Le retour est brusque par rapport au recul. Laissez le putter balancer.');
+    } else {
+      add(Math.max(...part.map(f => Math.abs(lean(f.p) - lean(A)))) < 6, [11, 12, 23, 24], 'Posture', 'Le buste reste stable.', 'Le buste change d\'inclinaison. Restez penché jusqu\'à la fin.');
+    }
+    return { phases: ph, checks };
+  }
+
+  function analyse(frames, opts) {
+    const { shot, view, hand } = opts;
+    if (shot === 'putt') return frames.length > 5 ? putt(frames, opts) : null;
+    const ph = frames.length > 5 ? phases(frames) : null;
+    if (!ph) return null;
+    const A = frames[ph.address].p, T = frames[ph.top].p, I = frames[ph.impact].p;
+    const torso = dist(mid(A[11], A[12]), mid(A[23], A[24]));
+    const shoulders = dist(A[11], A[12]);
+    const lead = hand === 'D' ? { s: 11, e: 13, w: 15, h: 23, k: 25, a: 27 } : { s: 12, e: 14, w: 16, h: 24, k: 26, a: 28 };
+    const trailAnkle = hand === 'D' ? 28 : 27;
+    const out = [];
+    const add = (ok, joints, phase, title, good, bad) => out.push({ ok, joints, phase, title, text: ok ? good : bad });
+
+    const head = Math.max(dist(A[0], T[0]), dist(A[0], I[0])) / torso;
+    add(head < .25, [0], 'impact', 'Tête', 'Elle reste stable.', 'Elle bouge trop. Gardez le regard sur la balle et pivotez autour de la tête.');
+
+    if (view === 'face') {
+      const dir = Math.sign(A[lead.a].x - A[trailAnkle].x) || 1;
+      const sway = (mid(T[23], T[24]).x - mid(A[23], A[24]).x) * dir / torso;
+      add(sway > -.2, [23, 24], 'top', 'Bassin à la montée', 'Pas de glissement marqué.', 'Le bassin glisse vers l\'arrière. Tournez au lieu de vous déplacer.');
+      const shift = (mid(I[23], I[24]).x - mid(A[23], A[24]).x) * dir / torso;
+      add(shift > (shot === 'swing' ? .08 : -.03), [23, 24, lead.k], 'impact', 'Appui à l\'impact', 'Le bassin est bien revenu vers la jambe avant.', 'Le poids semble rester en arrière. Amenez le bassin sur la jambe avant avant de toucher la balle.');
+      const arm = angle(I[lead.s], I[lead.e], I[lead.w]);
+      add(arm > 150, [lead.s, lead.e, lead.w], 'impact', 'Bras avant', 'Il est bien tendu à l\'impact.', 'Il se plie à l\'impact. Laissez le bras avant s\'allonger vers la cible.');
+      if (shot !== 'swing') {
+        const stance = dist(A[27], A[28]) / shoulders;
+        const max = shot === 'chip' ? 1.0 : 1.3;
+        add(stance <= max, [27, 28], 'address', 'Écartement des pieds', 'Adapté au petit jeu.', 'Les pieds sont trop écartés pour ce coup. Resserrez-les.');
+      }
+    } else {
+      const knee = angle(A[lead.h], A[lead.k], A[lead.a]);
+      add(knee > 135 && knee < 172, [lead.h, lead.k, lead.a], 'address', 'Genoux à l\'adresse', 'Flexion correcte.', knee >= 172 ? 'Jambes trop raides. Fléchissez légèrement les genoux.' : 'Genoux trop fléchis. Redressez un peu les jambes.');
+      const lost = lean(A) - lean(I);
+      add(lost < 10, [11, 12, 23, 24], 'impact', 'Posture à l\'impact', 'L\'inclinaison du buste est conservée.', 'Le buste se redresse. Gardez l\'inclinaison de l\'adresse jusqu\'après l\'impact.');
+    }
+    if (shot === 'swing') {
+      const r = (frames[ph.top].t - frames[ph.address].t) / (frames[ph.impact].t - frames[ph.top].t);
+      add(r >= 2.2 && r <= 4, [15, 16], 'top', 'Rythme (' + r.toFixed(1) + ' pour 1)', 'Proche du repère de 3 pour 1.', r < 2.2 ? 'La montée est rapide par rapport à la descente. Montez plus calmement.' : 'La montée est très lente par rapport à la descente. Enchaînez plus franchement.');
+    }
+    return { phases: ph, checks: out };
+  }
+
+  // Pose du joueur, avec ses propres proportions, modifiée sur les seuls points en défaut.
+  // Renvoie null si aucun défaut n'est lié à une position.
+  function modele(frames, result, i, { hand, shot }) {
+    const bad = new Set(result.checks.filter(c => !c.ok).map(c => c.title));
+    const known = ['Tête', 'Tête immobile', 'Bassin à la montée', 'Appui à l\'impact', 'Bras avant', 'Écartement des pieds', 'Posture à l\'impact', 'Posture', 'Genoux à l\'adresse', 'Bas du corps'];
+    if (!known.some(k => bad.has(k))) return null;
+    const ph = result.phases, A = frames[ph.address].p, P = frames[i].p.map(q => ({ x: q.x, y: q.y }));
+    const torso = dist(mid(A[11], A[12]), mid(A[23], A[24]));
+    const lead = hand === 'D' ? [11, 13, 15, 23, 25, 27] : [12, 14, 16, 24, 26, 28];
+    const dir = Math.sign(A[hand === 'D' ? 27 : 28].x - A[hand === 'D' ? 28 : 27].x) || 1;
+    const move = (ids, dx, dy = 0) => ids.forEach(j => { P[j].x += dx; P[j].y += dy; });
+    const hipX = p => mid(p[23], p[24]).x;
+    if (bad.has('Bas du corps')) { const a = mid(A[23], A[24]), c = mid(P[23], P[24]); move([23, 24], a.x - c.x, a.y - c.y); }
+    if (bad.has('Bassin à la montée') && i <= ph.top) {
+      const s = (hipX(P) - hipX(A)) * dir;
+      if (s < 0) move([23, 24], -s * dir);
+    }
+    if (bad.has('Appui à l\'impact') && i > ph.top) {
+      const k = Math.min(1, (i - ph.top) / Math.max(1, ph.impact - ph.top));
+      const want = hipX(A) + dir * torso * (shot === 'swing' ? .15 : .06) * k;
+      const d = want - hipX(P);
+      if (d * dir > 0) { move([23, 24], d); move([lead[4]], d / 2); }
+    }
+    if (bad.has('Posture à l\'impact') || bad.has('Posture')) {
+      if (i > ph.top || bad.has('Posture')) {
+        const s = mid(P[11], P[12]), hips = mid(P[23], P[24]), r = dist(s, hips);
+        const sa = mid(A[11], A[12]), ha = mid(A[23], A[24]), a = Math.atan2(sa.y - ha.y, sa.x - ha.x);
+        move([0, 11, 12, 13, 14, 15, 16], hips.x + r * Math.cos(a) - s.x, hips.y + r * Math.sin(a) - s.y);
+      }
+    }
+    if (bad.has('Tête') || bad.has('Tête immobile')) P[0] = { x: A[0].x, y: A[0].y };
+    if (bad.has('Bras avant') && Math.abs(i - ph.impact) <= (shot === 'putt' ? 99 : 4)) {
+      const [s, e, w] = lead;
+      const off = shot === 'putt' ? { x: A[e].x - (A[s].x + A[w].x) / 2, y: A[e].y - (A[s].y + A[w].y) / 2 } : { x: 0, y: 0 };
+      P[e] = { x: (P[s].x + P[w].x) / 2 + off.x, y: (P[s].y + P[w].y) / 2 + off.y };
+    }
+    if (bad.has('Écartement des pieds')) {
+      const c = (P[27].x + P[28].x) / 2, want = dist(A[11], A[12]) * (shot === 'chip' ? .8 : 1.1), k = Math.min(1, want / dist(A[27], A[28]));
+      for (const j of [27, 28]) P[j].x = c + (P[j].x - c) * k;
+      for (const j of [25, 26]) P[j].x = c + (P[j].x - c) * (1 + k) / 2;
+    }
+    if (bad.has('Genoux à l\'adresse')) {
+      // place le genou avant pour obtenir environ 155° entre cuisse et mollet
+      for (const [h, k, a] of [[23, 25, 27], [24, 26, 28]]) {
+        const m = mid(P[h], P[a]), len = dist(P[h], P[a]) || 1;
+        const side = Math.sign((P[a].y - P[h].y) * (P[k].x - m.x) - (P[a].x - P[h].x) * (P[k].y - m.y)) || 1;
+        const d = side * len / 2 * Math.tan(12.5 * Math.PI / 180);
+        P[k] = { x: m.x + d * (P[a].y - P[h].y) / len, y: m.y - d * (P[a].x - P[h].x) / len };
+      }
+    }
+    return P;
+  }
+
+  root.GolfAnalyse = { analyse, phases, modele };
+  if (typeof module !== 'undefined') module.exports = root.GolfAnalyse;
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<script type="module">
+const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
+const $ = id => document.getElementById(id);
+const video = $('video'), canvas = $('canvas'), ctx = canvas.getContext('2d');
+const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
+let landmarker, frames = [], result, options, busy = false, clock = 0;
+
+const status = t => $('status').textContent = t;
+const once = (el, ev) => new Promise((res, rej) => {
+  el.addEventListener(ev, res, { once: true });
+  el.addEventListener('error', () => rej(new Error('Vidéo illisible')), { once: true });
+});
+
+$('file').onchange = () => {
+  const f = $('file').files[0];
+  if (!f) return;
+  URL.revokeObjectURL(video.src);
+  video.src = URL.createObjectURL(f);
+  video.load();
+  $('go').disabled = false;
+  $('result').hidden = true;
+  status('');
+};
+
+async function load() {
+  if (landmarker) return;
+  status('Chargement de l\'IA (la première fois peut être longue)…');
+  const vision = await import(CDN + '/vision_bundle.mjs');
+  const files = await vision.FilesetResolver.forVisionTasks(CDN + '/wasm');
+  landmarker = await vision.PoseLandmarker.createFromOptions(files, {
+    baseOptions: { modelAssetPath: MODEL }, runningMode: 'VIDEO', numPoses: 1 });
+}
+
+async function seek(t) {
+  const done = once(video, 'seeked');
+  video.currentTime = t;
+  await done;
+}
+
+$('go').onclick = async () => {
+  if (busy) return;
+  busy = true; $('go').disabled = true; $('result').hidden = true;
+  try {
+    // iPhone : un lancement pendant le geste de l'utilisateur permet de lire la vidéo
+    video.play().then(() => video.pause()).catch(() => {});
+    await load();
+    if (video.readyState < 2) await once(video, 'loadeddata');
+    video.pause();
+    const duration = Math.min(video.duration, 15);
+    const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    frames = [];
+    for (let t = 0.01; t < duration; t += 1 / 20) {
+      await seek(t);
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const r = landmarker.detectForVideo(canvas, clock += 50);
+      if (r.landmarks.length) frames.push({ t, p: r.landmarks[0].map(q => ({ x: q.x * canvas.width, y: q.y * canvas.height })) });
+      status('Analyse : ' + Math.round(100 * t / duration) + ' %');
+    }
+    const opts = { shot: $('shot').value, view: $('view').value, hand: $('hand').value };
+    options = opts;
+    result = GolfAnalyse.analyse(frames, opts);
+    if (!result) throw new Error('Coup non reconnu. Filmez un seul coup, corps entier, téléphone fixe, avec une seconde immobile avant de partir.');
+    $('result').hidden = false;
+    await showResults();
+    status('Analyse terminée.');
+  } catch (e) {
+    status('Erreur : ' + e.message);
+  }
+  busy = false; $('go').disabled = false;
+};
+
+const layer = document.createElement('canvas'), lx = layer.getContext('2d');
+function drawModel(frame) {
+  const P = $('ghost').checked && GolfAnalyse.modele(frames, result, frames.indexOf(frame), options);
+  if (!P) return;
+  layer.width = canvas.width; layer.height = canvas.height;
+  const torso = Math.hypot(P[11].x + P[12].x - P[23].x - P[24].x, P[11].y + P[12].y - P[23].y - P[24].y) / 2;
+  lx.strokeStyle = lx.fillStyle = '#4db8ff'; lx.lineCap = lx.lineJoin = 'round';
+  lx.lineWidth = torso * .2;
+  for (const [a, b] of BONES) { lx.beginPath(); lx.moveTo(P[a].x, P[a].y); lx.lineTo(P[b].x, P[b].y); lx.stroke(); }
+  lx.beginPath(); for (const j of [11, 12, 24, 23]) lx.lineTo(P[j].x, P[j].y); lx.closePath(); lx.fill();
+  lx.beginPath(); lx.arc(P[0].x, P[0].y, torso * .24, 0, 7); lx.fill();
+  ctx.globalAlpha = .45; ctx.drawImage(layer, 0, 0); ctx.globalAlpha = 1;
+}
+
+function draw(frame) {
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  if (!frame) return;
+  const bad = new Set(result.checks.filter(c => !c.ok).flatMap(c => c.joints));
+  drawModel(frame);
+  const w = canvas.width / 120;
+  ctx.lineCap = 'round';
+  for (const [a, b] of BONES) {
+    ctx.strokeStyle = bad.has(a) && bad.has(b) ? '#ff3b30' : '#3ccf7a';
+    ctx.lineWidth = w;
+    ctx.beginPath(); ctx.moveTo(frame.p[a].x, frame.p[a].y); ctx.lineTo(frame.p[b].x, frame.p[b].y); ctx.stroke();
+  }
+  for (const i of [0,11,12,13,14,15,16,23,24,25,26,27,28]) {
+    ctx.fillStyle = bad.has(i) ? '#ff3b30' : '#3ccf7a';
+    ctx.beginPath(); ctx.arc(frame.p[i].x, frame.p[i].y, bad.has(i) ? w * 2 : w, 0, 7); ctx.fill();
+  }
+  const titles = result.checks.filter(c => !c.ok).map(c => c.title);
+  ctx.font = 'bold ' + Math.round(canvas.width / 22) + 'px sans-serif';
+  titles.forEach((t, i) => {
+    const y = (i + 1) * canvas.width / 16;
+    ctx.lineWidth = 4; ctx.strokeStyle = '#000'; ctx.strokeText('● ' + t, 10, y);
+    ctx.fillStyle = '#ff3b30'; ctx.fillText('● ' + t, 10, y);
+  });
+}
+
+const nearest = t => frames.reduce((a, b) => Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a);
+
+async function showResults() {
+  $('advice').replaceChildren(...result.checks.sort((a, b) => a.ok - b.ok).map(c => {
+    const d = document.createElement('div');
+    d.className = 'card' + (c.ok ? '' : ' bad');
+    d.textContent = (c.ok ? '✅ ' : '🔴 ') + c.title + ' — ' + c.text;
+    return d;
+  }));
+  $('keys').replaceChildren();
+  $('download').replaceChildren();
+  const names = $('shot').value !== 'putt' ? ['Adresse', 'Haut de la montée', 'Impact'] : $('view').value === 'face' ? ['Adresse', 'Fin du recul', 'Impact'] : ['Début', 'Milieu', 'Fin'];
+  for (const [key, name] of [['address', names[0]], ['top', names[1]], ['impact', names[2]]]) {
+    const f = frames[result.phases[key]];
+    await seek(f.t); draw(f);
+    const img = new Image(); img.src = canvas.toDataURL('image/jpeg', .85); img.alt = name;
+    const p = document.createElement('p'); p.textContent = name;
+    $('keys').append(p, img);
+  }
+}
+
+async function playCorrected() {
+  await seek(0);
+  await video.play();
+  await new Promise(res => {
+    const tick = () => {
+      draw(nearest(video.currentTime));
+      if (video.ended || video.currentTime >= 15) { video.pause(); res(); }
+      else requestAnimationFrame(tick);
+    };
+    tick();
+  });
+}
+
+$('replay').onclick = async () => { if (!busy) { busy = true; await playCorrected().catch(e => status(e.message)); busy = false; } };
+
+$('save').onclick = async () => {
+  if (busy) return;
+  if (!window.MediaRecorder || !canvas.captureStream) return status('Ce navigateur ne permet pas d\'enregistrer. Utilisez l\'enregistrement d\'écran.');
+  busy = true;
+  try {
+    const type = ['video/mp4', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+    await seek(0); draw(nearest(0));
+    const rec = new MediaRecorder(canvas.captureStream(30), type ? { mimeType: type } : {});
+    const chunks = [];
+    rec.ondataavailable = e => chunks.push(e.data);
+    const stopped = new Promise(res => rec.onstop = res);
+    status('Création de la vidéo…');
+    rec.start();
+    await playCorrected();
+    rec.stop(); await stopped;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(chunks, { type: rec.mimeType }));
+    a.download = 'swing-corrige.' + (rec.mimeType.includes('mp4') ? 'mp4' : 'webm');
+    a.textContent = '⬇️ Enregistrer la vidéo corrigée';
+    $('download').replaceChildren(a);
+    status('Vidéo prête.');
+  } catch (e) { status('Erreur : ' + e.message); }
+  busy = false;
+};
+</script>
+</body>
+</html>
