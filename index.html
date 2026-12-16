@@ -27,6 +27,8 @@ button.alt{background:#355346}button.on{background:#d68a00}
 .prio{border-left-color:#ffb020;background:#3a2c12;font-size:1.05rem}
 .pair{display:flex;gap:8px}.pair figure{flex:1;margin:0;min-width:0}figcaption{font-size:.85rem;opacity:.8}
 canvas.drawing{touch-action:none}
+canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#status{position:sticky;bottom:0;background:#0f1f17;padding:8px 0;z-index:2}
 </style>
 </head>
 <body>
@@ -311,7 +313,7 @@ const PRIORITY = [
 const rank = c => PRIORITY.findIndex(p => c.title.startsWith(p[0]));
 const KEY_NAMES = (shot, view) => shot !== 'putt' ? ['Adresse', 'Haut de la montée', 'Impact'] : view === 'face' ? ['Adresse', 'Fin du recul', 'Impact'] : ['Début', 'Milieu', 'Fin'];
 
-let landmarker, shots = {}, cur = null, busy = false, clock = 0, tool = null, draft = null, options;
+let landmarker, shots = {}, cur = null, busy = false, clock = 0, draft = null, options;
 
 const status = t => $('status').textContent = t;
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
@@ -479,6 +481,7 @@ $('best').onclick = () => {
 async function show(view) {
   cur = view;
   const s = shots[view];
+  canvas.classList.toggle('drawing', !!s.marks.length);
   if (s.photo) resize(s.photo); else await open(s.url);
   $('player').hidden = $('save').hidden = !!s.photo;
   $('savephoto').hidden = !s.photo;
@@ -546,11 +549,13 @@ function render() {
     ctx.fillStyle = '#ff3b30'; ctx.fillText('● ' + c.title, 10, y);
   });
   ctx.strokeStyle = '#ffe100'; ctx.lineWidth = Math.max(3, canvas.width / 180);
-  for (const m of draft ? [...s.marks, draft] : s.marks) {
+  for (const m of s.marks) {
     ctx.beginPath();
     if (m.type === 'line') { ctx.moveTo(m.a.x, m.a.y); ctx.lineTo(m.b.x, m.b.y); }
     else ctx.arc(m.a.x, m.a.y, Math.hypot(m.b.x - m.a.x, m.b.y - m.a.y), 0, 7);
     ctx.stroke();
+    ctx.fillStyle = '#fff';
+    for (const q of [m.a, m.b]) { ctx.beginPath(); ctx.arc(q.x, q.y, canvas.width / 70, 0, 7); ctx.fill(); }
   }
 }
 
@@ -586,19 +591,55 @@ $('slider').oninput = async () => {
 };
 $('ghost').onchange = render;
 
-// Lignes et cercles tracés au doigt
-for (const id of ['line', 'circle']) $(id).onclick = () => {
-  tool = tool === id ? null : id;
-  for (const k of ['line', 'circle']) $(k).className = tool === k ? 'on' : 'alt';
-  canvas.classList.toggle('drawing', !!tool);
-};
+// Lignes et cercles : le bouton pose la forme, le doigt la déplace
+function addMark(type) {
+  const s = shots[cur];
+  if (!s) return;
+  const W = canvas.width, H = canvas.height, shift = (s.marks.length % 5) * W * .04;
+  s.marks.push(type === 'line'
+    ? { type, a: { x: W * .3 + shift, y: H * .25 }, b: { x: W * .65 + shift, y: H * .75 } }
+    : { type, a: { x: W * .5 + shift, y: H * .3 }, b: { x: W * .5 + shift + Math.min(W, H) * .12, y: H * .3 } });
+  canvas.classList.add('drawing');
+  render();
+  status(type === 'line' ? 'Ligne ajoutée : glissez ses extrémités (points blancs) ou son milieu.' : 'Cercle ajouté : glissez son centre pour le déplacer, le point du bord pour l\'agrandir.');
+}
+$('line').onclick = () => addMark('line');
+$('circle').onclick = () => addMark('circle');
 const point = e => { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height }; };
-canvas.onpointerdown = e => { if (!tool) return; canvas.setPointerCapture(e.pointerId); const p = point(e); draft = { type: tool, a: p, b: p }; };
-canvas.onpointermove = e => { if (!draft) return; draft.b = point(e); render(); };
-canvas.onpointerup = () => { if (!draft) return; if (Math.hypot(draft.b.x - draft.a.x, draft.b.y - draft.a.y) > 5) shots[cur].marks.push(draft); draft = null; render(); };
-canvas.onpointercancel = () => { draft = null; render(); };
-$('undo').onclick = () => { shots[cur].marks.pop(); render(); };
-$('clear').onclick = () => { shots[cur].marks = []; render(); };
+const near = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+function grab(p) {
+  const reach = 30 * canvas.width / canvas.getBoundingClientRect().width;
+  for (const m of [...shots[cur].marks].reverse()) {
+    if (near(p, m.b) < reach) return { m, part: 'b' };
+    if (near(p, m.a) < reach) return { m, part: 'a' };
+    if (m.type === 'circle') { if (near(p, m.a) < near(m.a, m.b) + reach) return { m, part: 'all' }; continue; }
+    const dx = m.b.x - m.a.x, dy = m.b.y - m.a.y;
+    const k = Math.max(0, Math.min(1, ((p.x - m.a.x) * dx + (p.y - m.a.y) * dy) / (dx * dx + dy * dy || 1)));
+    if (near(p, { x: m.a.x + k * dx, y: m.a.y + k * dy }) < reach) return { m, part: 'all' };
+  }
+  return null;
+}
+canvas.onpointerdown = e => {
+  if (!shots[cur]) return;
+  const p = point(e);
+  draft = grab(p);
+  if (draft) { draft.last = p; canvas.setPointerCapture(e.pointerId); }
+};
+canvas.onpointermove = e => {
+  if (!draft) return;
+  const p = point(e), dx = p.x - draft.last.x, dy = p.y - draft.last.y, m = draft.m;
+  const move = q => ({ x: q.x + dx, y: q.y + dy });
+  if (draft.part === 'all') { m.a = move(m.a); m.b = move(m.b); }
+  else if (draft.part === 'b') m.b = move(m.b);
+  else if (m.type === 'circle') { m.a = move(m.a); m.b = move(m.b); }
+  else m.a = move(m.a);
+  draft.last = p;
+  render();
+};
+canvas.onpointerup = canvas.onpointercancel = () => { draft = null; };
+const unlockScroll = () => canvas.classList.toggle('drawing', !!shots[cur]?.marks.length);
+$('undo').onclick = () => { if (!shots[cur]?.marks.length) return status('Aucun trait à annuler.'); shots[cur].marks.pop(); unlockScroll(); render(); status('Dernier trait annulé.'); };
+$('clear').onclick = () => { if (!shots[cur]) return; shots[cur].marks = []; unlockScroll(); render(); status('Traits effacés.'); };
 
 $('savephoto').onclick = () => {
   const a = el('a', '⬇️ Enregistrer la photo corrigée');
