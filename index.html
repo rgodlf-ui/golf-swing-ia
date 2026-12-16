@@ -47,6 +47,8 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 <label for="moment">Pour une photo : quel moment ?</label>
 <select id="moment"><option value="address">Adresse</option><option value="impact">Impact</option></select>
 <p>Un seul fichier suffit, les deux angles donnent un bilan plus complet. Vidéo : un seul coup, 15 secondes maximum.</p>
+<details id="guide" style="margin-top:12px"><summary style="font-weight:700">📖 La bonne position avec ce club</summary><ul id="tips"></ul>
+<p>Repères publiés : <a href="https://golf.com/instruction/key-relationship-maintain-posture-golftec" target="_blank" rel="noopener">Golf.com (GOLFTEC)</a>, <a href="https://mygolfspy.com/news-opinion/golf-driver-setup-versus-golf-iron-setup/" target="_blank" rel="noopener">MyGolfSpy (driver et fer)</a>, <a href="https://www.golfmonthly.com/tips/iron-vs-wedge-set-up-what-are-the-differences-at-address" target="_blank" rel="noopener">Golf Monthly (fer et wedge)</a>.</p></details>
 <button id="go" disabled>Analyser</button>
 <div id="status" role="status"></div>
 <video id="video" playsinline muted preload="auto" hidden></video>
@@ -149,8 +151,20 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
   }
 
   // Écartement des chevilles rapporté à la largeur des épaules (repères indicatifs)
-  const CLUBS = { driver: [1.2, 1.7, 'un driver'], bois: [1.1, 1.55, 'un bois ou un hybride'], fer: [.95, 1.35, 'un fer long ou moyen'], court: [.8, 1.2, 'un fer court'], wedge: [.65, 1.1, 'un wedge'] };
+  const CLUBS = { driver: [1.4, 2, 'un driver'], bois: [1.3, 1.85, 'un bois ou un hybride'], fer: [1.15, 1.7, 'un fer long ou moyen'], court: [1, 1.65, 'un fer court'], wedge: [.8, 1.6, 'un wedge'] };
   const stanceRange = (shot, club) => shot === 'swing' ? CLUBS[club || 'fer'] : { putt: [.6, 1.2, 'un putt'], chip: [.3, .9, 'un chip'], approche: [.6, 1.2, 'une approche'] }[shot];
+
+  // Buste vu de face : inclinaison à l'opposé de la cible, en degrés
+  const TILT = { driver: [6, 20], bois: [3, 14], fer: [-3, 7], court: [-4, 6], wedge: [-6, 6] };
+  const tiltRange = (shot, club) => shot === 'swing' ? TILT[club || 'fer'] : [-6, 6];
+  function tiltCheck(p, { shot, hand, club }) {
+    const dir = Math.sign(p[hand === 'D' ? 27 : 28].x - p[hand === 'D' ? 28 : 27].x) || 1;
+    const s = mid(p[11], p[12]), hp = mid(p[23], p[24]);
+    const t = Math.atan2((hp.x - s.x) * dir, hp.y - s.y) * 180 / Math.PI;
+    const [low, high] = tiltRange(shot, club), name = stanceRange(shot, club)[2];
+    return { ok: t >= low && t <= high, joints: [0, 11, 12], title: 'Inclinaison du buste',
+      text: (t > high ? 'Buste trop penché vers l\'arrière pour ' + name + (club !== 'driver' && t > 7 ? ' : c\'est une posture de driver. Redressez-le, tête au-dessus de la balle.' : '.') : t < low ? 'Buste pas assez incliné à l\'opposé de la cible pour ' + name + '.' : 'Adaptée à ' + name + '.') + ' (mesuré : ' + Math.round(t) + '°)' };
+  }
 
   function analyse(frames, opts) {
     const { shot, view, hand } = opts;
@@ -177,6 +191,7 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
       add(shift > (shot === 'swing' ? .08 : -.03), [23, 24, lead.k], 'impact', 'Appui à l\'impact', 'Le bassin est bien revenu vers la jambe avant.', 'Le poids semble rester en arrière. Amenez le bassin sur la jambe avant avant de toucher la balle.');
       const arm = angle(I[lead.s], I[lead.e], I[lead.w]);
       add(arm > 150, [lead.s, lead.e, lead.w], 'impact', 'Bras avant', 'Il est bien tendu à l\'impact.', 'Il se plie à l\'impact. Laissez le bras avant s\'allonger vers la cible.');
+      out.push({ ...tiltCheck(A, opts), phase: 'address' });
       const stance = dist(A[27], A[28]) / shoulders;
       const [low, high, name] = stanceRange(shot, opts.club);
       add(stance >= low && stance <= high, [27, 28], 'address', 'Écartement des pieds', 'Adapté pour ' + name + '.', stance > high ? 'Pieds trop écartés pour ' + name + '. Resserrez-les.' : 'Pieds trop serrés pour ' + name + '. Écartez-les un peu.');
@@ -197,7 +212,7 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
   // Renvoie null si aucun défaut n'est lié à une position.
   function modele(frames, result, i, { hand, shot, club }) {
     const bad = new Set(result.checks.filter(c => !c.ok).map(c => c.title));
-    const known = ['Tête', 'Tête immobile', 'Bassin à la montée', 'Appui à l\'impact', 'Bras avant', 'Écartement des pieds', 'Posture à l\'impact', 'Posture', 'Genoux à l\'adresse', 'Bas du corps'];
+    const known = ['Inclinaison du buste', 'Tête', 'Tête immobile', 'Bassin à la montée', 'Appui à l\'impact', 'Bras avant', 'Écartement des pieds', 'Posture à l\'impact', 'Posture', 'Genoux à l\'adresse', 'Bas du corps'];
     if (!known.some(k => bad.has(k))) return null;
     const ph = result.phases, A = frames[ph.address].p, P = frames[i].p.map(q => ({ x: q.x, y: q.y }));
     const torso = dist(mid(A[11], A[12]), mid(A[23], A[24]));
@@ -228,6 +243,11 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
       const [s, e, w] = lead;
       const off = shot === 'putt' ? { x: A[e].x - (A[s].x + A[w].x) / 2, y: A[e].y - (A[s].y + A[w].y) / 2 } : { x: 0, y: 0 };
       P[e] = { x: (P[s].x + P[w].x) / 2 + off.x, y: (P[s].y + P[w].y) / 2 + off.y };
+    }
+    if (bad.has('Inclinaison du buste')) {
+      const [low, high] = tiltRange(shot, club), sa = mid(P[11], P[12]), hp = mid(P[23], P[24]);
+      const want = hp.x - dir * (hp.y - sa.y) * Math.tan((low + high) / 2 * Math.PI / 180), d = want - sa.x;
+      move([0, 11, 12], d); move([13, 14], d * .6); move([15, 16], d * .2);
     }
     if (bad.has('Écartement des pieds')) {
       const c = (P[27].x + P[28].x) / 2, [low, high] = stanceRange(shot, club), want = dist(A[11], A[12]) * (low + high) / 2, k = want / dist(A[27], A[28]);
@@ -267,6 +287,7 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
       const r = dist(p[27], p[28]) / width;
       const [min, max, name] = stanceRange(shot, club);
       add(r >= min && r <= max, [27, 28], 'Écartement des pieds', 'Adapté pour ' + name + '.', r > max ? 'Les pieds sont trop écartés pour ' + name + '.' : 'Les pieds sont trop serrés pour ' + name + '.', r.toFixed(1) + ' fois la largeur des épaules');
+      checks.push(tiltCheck(p, { shot, hand, club }));
       const c = (hips.x - feet.x) / torso;
       add(Math.abs(c) < .15, [23, 24], 'Équilibre', 'Le bassin est bien entre les pieds.', 'Le bassin est décalé sur un côté. Répartissez le poids.');
       const s = angle(p[trail[0]], p[lead[0]], { x: p[lead[0]].x - dir * 100, y: p[lead[0]].y });
@@ -276,7 +297,7 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
       const knee = angle(p[lead[3]], p[lead[4]], p[lead[5]]);
       add(knee >= 145 && knee <= 168, lead.slice(3), 'Genoux à l\'adresse', 'Flexion correcte.', knee > 168 ? 'Jambes trop raides. Fléchissez légèrement les genoux.' : 'Genoux trop fléchis. Redressez un peu les jambes.', deg(knee));
       const l = lean(p);
-      const [min, max] = shot === 'swing' ? [28, 45] : [25, 48];
+      const [min, max] = shot === 'swing' ? [30, 48] : [28, 50];
       add(l >= min && l <= max, [11, 12, 23, 24], 'Posture à l\'adresse', 'Le buste est bien incliné.', l < min ? 'Buste trop droit. Penchez-vous depuis les hanches.' : 'Buste trop penché. Redressez-vous un peu.', deg(l));
       const ear = mid(p[7], p[8]), neck = angle(ear, sh, hips);
       add(neck > 140, [0, 11, 12], 'Nuque', 'La tête prolonge bien le dos.', 'La tête tombe vers le sol. Relevez un peu le menton.', deg(neck));
@@ -301,6 +322,7 @@ const layer = document.createElement('canvas'), lx = layer.getContext('2d');
 const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
 const VIEWS = { face: 'De face', axe: 'De derrière' };
 const PRIORITY = [
+  ['Inclinaison', 'Face à un miroir, posez un club du sternum vers le sol : avec un fer court il doit viser le milieu des pieds.'],
   ['Nuque', 'Dix adresses devant un miroir, de profil, en gardant la nuque dans le prolongement du dos.'],
   ['Bras à l\'adresse', 'Penchez-vous, laissez les bras tomber, puis joignez les mains là où elles pendent.'],
   ['Équilibre', 'À l\'adresse, balancez-vous d\'un pied à l\'autre puis arrêtez-vous au milieu.'],
@@ -321,6 +343,15 @@ const KEY_NAMES = (shot, view) => shot !== 'putt' ? ['Adresse', 'Haut de la mont
 let landmarker, shots = {}, cur = null, busy = false, clock = 0, draft = null, options;
 
 const status = t => $('status').textContent = t;
+const COMMON = ['Penchez le buste depuis les hanches (environ 40° chez les joueurs du circuit), dos droit.', 'Genoux légèrement fléchis, bras qui pendent sous les épaules.'];
+const GUIDE = {
+  driver: ['Balle en avant, face au talon avant.', 'Pieds un peu plus larges que les épaules.', 'Buste légèrement incliné à l\'opposé de la cible, épaule arrière plus basse.'],
+  bois: ['Balle entre le milieu et le talon avant.', 'Pieds environ à la largeur des épaules, ou un peu plus.', 'Légère inclinaison du buste à l\'opposé de la cible.'],
+  fer: ['Balle au milieu des pieds.', 'Pieds à la largeur des épaules.', 'Buste presque droit vu de face, poids centré ou légèrement vers la jambe avant.'],
+  court: ['Balle au milieu des pieds.', 'Pieds à la largeur des épaules ou un peu moins.', 'Buste droit vu de face, poids centré ou légèrement vers la jambe avant.'],
+  wedge: ['Balle au milieu des pieds.', 'Pieds plus serrés que les épaules.', 'Poids un peu plus sur la jambe avant.'] };
+const guide = () => $('tips').replaceChildren(...[...GUIDE[$('club').value], ...COMMON].map(t => { const li = document.createElement('li'); li.textContent = t; return li; }));
+$('club').onchange = guide; guide();
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
 const once = (node, ev) => new Promise((res, rej) => {
   node.addEventListener(ev, res, { once: true });
