@@ -36,6 +36,8 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 <h1>⛳ Golf Swing IA</h1>
 <label for="shot">Coup</label>
 <select id="shot"><option value="swing">Grand swing</option><option value="approche">Approche / pitch</option><option value="chip">Chip (petit jeu)</option><option value="putt">Putt</option></select>
+<label for="club">Club</label>
+<select id="club"><option value="driver">Driver</option><option value="bois">Bois / hybride</option><option value="fer" selected>Fer long ou moyen (4 à 7)</option><option value="court">Fer court (8, 9)</option><option value="wedge">Wedge</option></select>
 <label for="hand">Joueur</label>
 <select id="hand"><option value="D">Droitier</option><option value="G">Gaucher</option></select>
 <label for="f-face">Vidéo ou photo de face</label>
@@ -146,8 +148,13 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
     return { phases: ph, checks };
   }
 
+  // Écartement des chevilles rapporté à la largeur des épaules (repères indicatifs)
+  const CLUBS = { driver: [1.2, 1.7, 'un driver'], bois: [1.1, 1.55, 'un bois ou un hybride'], fer: [.95, 1.35, 'un fer long ou moyen'], court: [.8, 1.2, 'un fer court'], wedge: [.65, 1.1, 'un wedge'] };
+  const stanceRange = (shot, club) => shot === 'swing' ? CLUBS[club || 'fer'] : { putt: [.6, 1.2, 'un putt'], chip: [.3, .9, 'un chip'], approche: [.6, 1.2, 'une approche'] }[shot];
+
   function analyse(frames, opts) {
     const { shot, view, hand } = opts;
+    // opts.club précise l'écartement attendu
     if (shot === 'putt') return frames.length > 5 ? putt(frames, opts) : null;
     const ph = frames.length > 5 ? phases(frames) : null;
     if (!ph) return null;
@@ -170,11 +177,9 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
       add(shift > (shot === 'swing' ? .08 : -.03), [23, 24, lead.k], 'impact', 'Appui à l\'impact', 'Le bassin est bien revenu vers la jambe avant.', 'Le poids semble rester en arrière. Amenez le bassin sur la jambe avant avant de toucher la balle.');
       const arm = angle(I[lead.s], I[lead.e], I[lead.w]);
       add(arm > 150, [lead.s, lead.e, lead.w], 'impact', 'Bras avant', 'Il est bien tendu à l\'impact.', 'Il se plie à l\'impact. Laissez le bras avant s\'allonger vers la cible.');
-      if (shot !== 'swing') {
-        const stance = dist(A[27], A[28]) / shoulders;
-        const max = shot === 'chip' ? 1.0 : 1.3;
-        add(stance <= max, [27, 28], 'address', 'Écartement des pieds', 'Adapté au petit jeu.', 'Les pieds sont trop écartés pour ce coup. Resserrez-les.');
-      }
+      const stance = dist(A[27], A[28]) / shoulders;
+      const [low, high, name] = stanceRange(shot, opts.club);
+      add(stance >= low && stance <= high, [27, 28], 'address', 'Écartement des pieds', 'Adapté pour ' + name + '.', stance > high ? 'Pieds trop écartés pour ' + name + '. Resserrez-les.' : 'Pieds trop serrés pour ' + name + '. Écartez-les un peu.');
     } else {
       const knee = angle(A[lead.h], A[lead.k], A[lead.a]);
       add(knee > 135 && knee < 172, [lead.h, lead.k, lead.a], 'address', 'Genoux à l\'adresse', 'Flexion correcte.', knee >= 172 ? 'Jambes trop raides. Fléchissez légèrement les genoux.' : 'Genoux trop fléchis. Redressez un peu les jambes.');
@@ -190,7 +195,7 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 
   // Pose du joueur, avec ses propres proportions, modifiée sur les seuls points en défaut.
   // Renvoie null si aucun défaut n'est lié à une position.
-  function modele(frames, result, i, { hand, shot }) {
+  function modele(frames, result, i, { hand, shot, club }) {
     const bad = new Set(result.checks.filter(c => !c.ok).map(c => c.title));
     const known = ['Tête', 'Tête immobile', 'Bassin à la montée', 'Appui à l\'impact', 'Bras avant', 'Écartement des pieds', 'Posture à l\'impact', 'Posture', 'Genoux à l\'adresse', 'Bas du corps'];
     if (!known.some(k => bad.has(k))) return null;
@@ -225,7 +230,7 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
       P[e] = { x: (P[s].x + P[w].x) / 2 + off.x, y: (P[s].y + P[w].y) / 2 + off.y };
     }
     if (bad.has('Écartement des pieds')) {
-      const c = (P[27].x + P[28].x) / 2, want = dist(A[11], A[12]) * (shot === 'chip' ? .8 : 1.1), k = Math.min(1, want / dist(A[27], A[28]));
+      const c = (P[27].x + P[28].x) / 2, [low, high] = stanceRange(shot, club), want = dist(A[11], A[12]) * (low + high) / 2, k = want / dist(A[27], A[28]);
       for (const j of [27, 28]) P[j].x = c + (P[j].x - c) * k;
       for (const j of [25, 26]) P[j].x = c + (P[j].x - c) * (1 + k) / 2;
     }
@@ -242,7 +247,7 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
   }
 
   // Photo : seule la position est jugée, pas le mouvement.
-  function photo(p, { shot, view, hand, moment }) {
+  function photo(p, { shot, view, hand, moment, club }) {
     const checks = [];
     const add = (ok, joints, title, good, bad, value) => checks.push({ ok, joints, title, text: (ok ? good : bad) + (value ? ' (mesuré : ' + value + ')' : '') });
     const lead = hand === 'D' ? [11, 13, 15, 23, 25, 27] : [12, 14, 16, 24, 26, 28];
@@ -260,8 +265,8 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
       add((p[0].x - hips.x) * dir < 0, [0], 'Tête à l\'impact', 'Elle reste en arrière du bassin.', 'La tête a dépassé le bassin vers la cible.');
     } else if (view === 'face') {
       const r = dist(p[27], p[28]) / width;
-      const [min, max] = { putt: [.6, 1.2], chip: [.3, .9], approche: [.6, 1.2], swing: [1.15, 1.7] }[shot];
-      add(r >= min && r <= max, [27, 28], 'Écartement des pieds', 'Adapté à ce coup.', r > max ? 'Les pieds sont trop écartés pour ce coup.' : 'Les pieds sont trop serrés pour ce coup.', r.toFixed(1) + ' fois la largeur des épaules');
+      const [min, max, name] = stanceRange(shot, club);
+      add(r >= min && r <= max, [27, 28], 'Écartement des pieds', 'Adapté pour ' + name + '.', r > max ? 'Les pieds sont trop écartés pour ' + name + '.' : 'Les pieds sont trop serrés pour ' + name + '.', r.toFixed(1) + ' fois la largeur des épaules');
       const c = (hips.x - feet.x) / torso;
       add(Math.abs(c) < .15, [23, 24], 'Équilibre', 'Le bassin est bien entre les pieds.', 'Le bassin est décalé sur un côté. Répartissez le poids.');
       const s = angle(p[trail[0]], p[lead[0]], { x: p[lead[0]].x - dir * 100, y: p[lead[0]].y });
@@ -307,7 +312,7 @@ const PRIORITY = [
   ['Bas du corps', 'Puttez dix balles pieds joints, en bougeant seulement les épaules.'],
   ['Tête', 'Posez une pièce sous la balle et regardez-la encore une seconde après l\'impact.'],
   ['Genoux', 'Refaites dix fois votre adresse devant un miroir : genoux souples, poids au milieu des pieds.'],
-  ['Écartement', 'Faites dix chips avec un écart d\'à peine une tête de club entre les pieds.'],
+  ['Écartement', 'Posez deux repères au sol à l\'écartement voulu pour ce club, puis faites dix adresses dessus.'],
   ['Traversée', 'Placez deux tees à égale distance de la balle et menez le putter de l\'un à l\'autre.'],
   ['Rythme', 'Comptez à voix haute « un et deux » : montée sur « un et », frappe sur « deux ».']];
 const rank = c => PRIORITY.findIndex(p => c.title.startsWith(p[0]));
@@ -393,7 +398,7 @@ $('go').onclick = async () => {
   try {
     video.play().then(() => video.pause()).catch(() => {});
     await load();
-    options = { shot: $('shot').value, hand: $('hand').value, moment: $('moment').value };
+    options = { shot: $('shot').value, hand: $('hand').value, moment: $('moment').value, club: $('club').value };
     Object.values(shots).forEach(s => URL.revokeObjectURL(s.url));
     shots = {};
     const failed = [];
