@@ -21,6 +21,12 @@ canvas,img{width:100%;border-radius:10px;margin-top:12px;background:#000}
 small{opacity:.75;display:block;margin-top:16px}
 a{color:#8fe3b3}
 [hidden]{display:none}
+.row{display:flex;gap:8px}.row>*{flex:1;min-width:0}
+input[type=range]{padding:0;margin-top:12px}
+button.alt{background:#355346}button.on{background:#d68a00}
+.prio{border-left-color:#ffb020;background:#3a2c12;font-size:1.05rem}
+.pair{display:flex;gap:8px}.pair figure{flex:1;margin:0;min-width:0}figcaption{font-size:.85rem;opacity:.8}
+canvas.drawing{touch-action:none}
 </style>
 </head>
 <body>
@@ -28,27 +34,44 @@ a{color:#8fe3b3}
 <h1>⛳ Golf Swing IA</h1>
 <label for="shot">Coup</label>
 <select id="shot"><option value="swing">Grand swing</option><option value="approche">Approche / pitch</option><option value="chip">Chip (petit jeu)</option><option value="putt">Putt</option></select>
-<label for="view">Caméra</label>
-<select id="view"><option value="face">De face</option><option value="axe">De derrière (regard vers la cible)</option></select>
 <label for="hand">Joueur</label>
 <select id="hand"><option value="D">Droitier</option><option value="G">Gaucher</option></select>
-<label for="file">Vidéo d'un seul coup (15 secondes maximum)</label>
-<input id="file" type="file" accept="video/*">
+<label for="f-face">Vidéo ou photo de face</label>
+<input id="f-face" type="file" accept="video/*,image/*">
+<label for="f-axe">Vidéo ou photo de derrière (regard vers la cible)</label>
+<input id="f-axe" type="file" accept="video/*,image/*">
+<label for="moment">Pour une photo : quel moment ?</label>
+<select id="moment"><option value="address">Adresse</option><option value="impact">Impact</option></select>
+<p>Un seul fichier suffit, les deux angles donnent un bilan plus complet. Vidéo : un seul coup, 15 secondes maximum.</p>
 <button id="go" disabled>Analyser</button>
 <div id="status" role="status"></div>
 <video id="video" playsinline muted preload="auto" hidden></video>
 <section id="result" hidden>
+<div id="priority"></div>
+<div class="row" id="tabs"></div>
 <label><input type="checkbox" id="ghost" checked style="width:auto"> Afficher le modèle en transparence (bleu)</label>
 <canvas id="canvas"></canvas>
-<button id="replay">Revoir la vidéo corrigée</button>
+<div id="player">
+<input id="slider" type="range" min="0" step="0.01" value="0" aria-label="Position dans la vidéo">
+<div class="row"><button id="prev" class="alt">◀ Image</button><button id="replay">▶ Lire</button><button id="next" class="alt">Image ▶</button></div>
+<label for="speed">Vitesse</label>
+<select id="speed"><option value="1">Normale</option><option value="0.5">Ralenti ½</option><option value="0.25" selected>Ralenti ¼</option></select>
+</div>
+<div class="row"><button id="line" class="alt">╱ Ligne</button><button id="circle" class="alt">◯ Cercle</button></div>
+<div class="row"><button id="undo" class="alt">Annuler le trait</button><button id="clear" class="alt">Tout effacer</button></div>
 <button id="save">Créer la vidéo à enregistrer</button>
+<button id="savephoto" hidden>Créer la photo corrigée</button>
 <div id="download"></div>
 <h2>Analyse</h2>
 <div id="advice"></div>
 <h2>Images clés</h2>
+<button id="best">⭐ Garder comme mon meilleur coup</button>
 <div id="keys"></div>
 </section>
-<small>La vidéo reste sur votre téléphone. Les conseils viennent de repères indicatifs calculés à partir d'une seule caméra : ils ne remplacent pas un enseignant de golf. Le club et la balle ne sont pas analysés.</small>
+<h2>Historique</h2>
+<div id="history"></div>
+<button id="forget" class="alt" hidden>Effacer l'historique</button>
+<small>Les vidéos restent sur votre téléphone. L'historique et le meilleur coup sont gardés dans ce navigateur. Les conseils viennent de repères indicatifs : ils ne remplacent pas un enseignant de golf. Le club et la balle ne sont pas analysés.</small>
 </main>
 <script>
 // Analyse des points du corps (indices MediaPipe Pose). Coordonnées en pixels.
@@ -216,7 +239,27 @@ a{color:#8fe3b3}
     return P;
   }
 
-  root.GolfAnalyse = { analyse, phases, modele };
+  // Photo : seule la position est jugée, pas le mouvement.
+  function photo(p, { shot, view, hand, moment }) {
+    const checks = [];
+    const add = (ok, joints, title, good, bad) => checks.push({ ok, joints, title, text: ok ? good : bad });
+    const lead = hand === 'D' ? [11, 13, 15, 23, 25, 27] : [12, 14, 16, 24, 26, 28];
+    if (moment === 'impact') {
+      if (view === 'face') add(angle(p[lead[0]], p[lead[1]], p[lead[2]]) > 150, lead.slice(0, 3), 'Bras avant', 'Il est bien tendu à l\'impact.', 'Il est plié à l\'impact. Laissez le bras avant s\'allonger vers la cible.');
+    } else if (view === 'face') {
+      const r = dist(p[27], p[28]) / dist(p[11], p[12]);
+      const max = { chip: 1, approche: 1.3, putt: 1.3, swing: 1.8 }[shot];
+      add(r <= max && (shot !== 'swing' || r >= 1), [27, 28], 'Écartement des pieds', 'Adapté à ce coup.', r > max ? 'Les pieds sont trop écartés pour ce coup.' : 'Les pieds sont serrés pour un grand swing.');
+    } else {
+      const knee = angle(p[lead[3]], p[lead[4]], p[lead[5]]);
+      add(knee > 135 && knee < 172, lead.slice(3), 'Genoux à l\'adresse', 'Flexion correcte.', knee >= 172 ? 'Jambes trop raides. Fléchissez légèrement les genoux.' : 'Genoux trop fléchis. Redressez un peu les jambes.');
+      const l = lean(p);
+      add(l >= 20 && l <= 50, [11, 12, 23, 24], 'Posture à l\'adresse', 'Le buste est bien incliné.', l < 20 ? 'Buste trop droit. Penchez-vous depuis les hanches.' : 'Buste trop penché. Redressez-vous un peu.');
+    }
+    return checks.length ? { phases: { address: 0, top: 0, impact: 0 }, checks } : null;
+  }
+
+  root.GolfAnalyse = { analyse, phases, modele, photo };
   if (typeof module !== 'undefined') module.exports = root.GolfAnalyse;
 })(typeof window !== 'undefined' ? window : globalThis);
 </script>
@@ -225,24 +268,37 @@ const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
 const $ = id => document.getElementById(id);
 const video = $('video'), canvas = $('canvas'), ctx = canvas.getContext('2d');
+const layer = document.createElement('canvas'), lx = layer.getContext('2d');
 const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
-let landmarker, frames = [], result, options, busy = false, clock = 0;
+const VIEWS = { face: 'De face', axe: 'De derrière' };
+const PRIORITY = [
+  ['Appui', 'Faites dix coups lents en finissant tout le poids sur la jambe avant, talon arrière levé.'],
+  ['Posture', 'Placez les fesses contre un mur ou un sac à l\'adresse et gardez le contact pendant dix mouvements à vide.'],
+  ['Bras avant', 'Faites dix demi-mouvements avec une serviette coincée sous les deux aisselles, sans la lâcher.'],
+  ['Bassin', 'Montez dix fois avec une canne plantée au bord de la hanche arrière, sans la pousser.'],
+  ['Bas du corps', 'Puttez dix balles pieds joints, en bougeant seulement les épaules.'],
+  ['Tête', 'Posez une pièce sous la balle et regardez-la encore une seconde après l\'impact.'],
+  ['Genoux', 'Refaites dix fois votre adresse devant un miroir : genoux souples, poids au milieu des pieds.'],
+  ['Écartement', 'Faites dix chips avec un écart d\'à peine une tête de club entre les pieds.'],
+  ['Traversée', 'Placez deux tees à égale distance de la balle et menez le putter de l\'un à l\'autre.'],
+  ['Rythme', 'Comptez à voix haute « un et deux » : montée sur « un et », frappe sur « deux ».']];
+const rank = c => PRIORITY.findIndex(p => c.title.startsWith(p[0]));
+const KEY_NAMES = (shot, view) => shot !== 'putt' ? ['Adresse', 'Haut de la montée', 'Impact'] : view === 'face' ? ['Adresse', 'Fin du recul', 'Impact'] : ['Début', 'Milieu', 'Fin'];
+
+let landmarker, shots = {}, cur = null, busy = false, clock = 0, tool = null, draft = null, options;
 
 const status = t => $('status').textContent = t;
-const once = (el, ev) => new Promise((res, rej) => {
-  el.addEventListener(ev, res, { once: true });
-  el.addEventListener('error', () => rej(new Error('Vidéo illisible')), { once: true });
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+const once = (node, ev) => new Promise((res, rej) => {
+  node.addEventListener(ev, res, { once: true });
+  node.addEventListener('error', () => rej(new Error('Vidéo illisible')), { once: true });
 });
+const read = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
+const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
 
-$('file').onchange = () => {
-  const f = $('file').files[0];
-  if (!f) return;
-  URL.revokeObjectURL(video.src);
-  video.src = URL.createObjectURL(f);
-  video.load();
-  $('go').disabled = false;
-  $('result').hidden = true;
-  status('');
+for (const v in VIEWS) $('f-' + v).onchange = () => {
+  $('go').disabled = !Object.keys(VIEWS).some(k => $('f-' + k).files[0]);
+  $('result').hidden = true; status('');
 };
 
 async function load() {
@@ -255,48 +311,179 @@ async function load() {
 }
 
 async function seek(t) {
+  if (Math.abs(video.currentTime - t) < .001 && video.readyState >= 2) return;
   const done = once(video, 'seeked');
   video.currentTime = t;
   await done;
+}
+
+async function open(url) {
+  if (video.src === url && video.readyState >= 2) return;
+  const ready = once(video, 'loadeddata');
+  video.src = url; video.load();
+  await ready;
+  const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+}
+
+async function analysePhoto(view, file) {
+  const url = URL.createObjectURL(file), img = new Image();
+  img.src = url;
+  await img.decode();
+  const scale = Math.min(1, 720 / Math.max(img.naturalWidth, img.naturalHeight));
+  canvas.width = Math.round(img.naturalWidth * scale);
+  canvas.height = Math.round(img.naturalHeight * scale);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  await landmarker.setOptions({ runningMode: 'IMAGE' });
+  const r = landmarker.detect(canvas);
+  await landmarker.setOptions({ runningMode: 'VIDEO' });
+  if (!r.landmarks.length) return null;
+  const p = r.landmarks[0].map(q => ({ x: q.x * canvas.width, y: q.y * canvas.height }));
+  const result = GolfAnalyse.photo(p, { ...options, view });
+  return result && { url, photo: img, frames: [{ t: 0, p }], result, duration: 0, marks: [] };
+}
+
+async function analyseVideo(view, file) {
+  const url = URL.createObjectURL(file);
+  await open(url);
+  const duration = Math.min(video.duration, 15), frames = [];
+  for (let t = 0.01; t < duration; t += 1 / 20) {
+    await seek(t);
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const r = landmarker.detectForVideo(canvas, clock += 50);
+    if (r.landmarks.length) frames.push({ t, p: r.landmarks[0].map(q => ({ x: q.x * canvas.width, y: q.y * canvas.height })) });
+    status(VIEWS[view] + ' : analyse ' + Math.round(100 * t / duration) + ' %');
+  }
+  const result = GolfAnalyse.analyse(frames, { ...options, view });
+  return result && { url, frames, result, duration, marks: [] };
 }
 
 $('go').onclick = async () => {
   if (busy) return;
   busy = true; $('go').disabled = true; $('result').hidden = true;
   try {
-    // iPhone : un lancement pendant le geste de l'utilisateur permet de lire la vidéo
     video.play().then(() => video.pause()).catch(() => {});
     await load();
-    if (video.readyState < 2) await once(video, 'loadeddata');
-    video.pause();
-    const duration = Math.min(video.duration, 15);
-    const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
-    canvas.width = Math.round(video.videoWidth * scale);
-    canvas.height = Math.round(video.videoHeight * scale);
-    frames = [];
-    for (let t = 0.01; t < duration; t += 1 / 20) {
-      await seek(t);
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const r = landmarker.detectForVideo(canvas, clock += 50);
-      if (r.landmarks.length) frames.push({ t, p: r.landmarks[0].map(q => ({ x: q.x * canvas.width, y: q.y * canvas.height })) });
-      status('Analyse : ' + Math.round(100 * t / duration) + ' %');
+    options = { shot: $('shot').value, hand: $('hand').value, moment: $('moment').value };
+    Object.values(shots).forEach(s => URL.revokeObjectURL(s.url));
+    shots = {};
+    const failed = [];
+    for (const view in VIEWS) {
+      const file = $('f-' + view).files[0];
+      if (!file) continue;
+      const s = await (file.type.startsWith('image/') ? analysePhoto : analyseVideo)(view, file);
+      if (s) shots[view] = s; else failed.push(VIEWS[view].toLowerCase());
     }
-    const opts = { shot: $('shot').value, view: $('view').value, hand: $('hand').value };
-    options = opts;
-    result = GolfAnalyse.analyse(frames, opts);
-    if (!result) throw new Error('Coup non reconnu. Filmez un seul coup, corps entier, téléphone fixe, avec une seconde immobile avant de partir.');
+    if (!Object.keys(shots).length) throw new Error('Coup non reconnu. Vidéo : un seul coup, corps entier, téléphone fixe, une seconde immobile avant de partir. Photo : corps entier ; à l\'impact, seule la photo de face est analysée.');
     $('result').hidden = false;
-    await showResults();
-    status('Analyse terminée.');
+    summary();
+    for (const view in shots) await keyImages(view);
+    await show(Object.keys(shots)[0]);
+    status(failed.length ? 'Analyse terminée, mais rien à analyser sur le fichier ' + failed.join(' et ') + '.' : 'Analyse terminée.');
   } catch (e) {
     status('Erreur : ' + e.message);
   }
   busy = false; $('go').disabled = false;
 };
 
-const layer = document.createElement('canvas'), lx = layer.getContext('2d');
+function summary() {
+  const all = Object.entries(shots).flatMap(([view, s]) => s.result.checks.map(c => ({ ...c, view })));
+  const bad = all.filter(c => !c.ok).sort((a, b) => rank(a) - rank(b));
+  const card = el('div', '', 'card prio');
+  if (bad.length) {
+    card.append(el('strong', '🎯 Priorité : ' + bad[0].title), el('p', bad[0].text), el('p', 'Exercice : ' + PRIORITY[rank(bad[0])][1]));
+  } else card.append(el('strong', '👏 Aucun défaut sur les points vérifiés.'), el('p', 'Cela ne juge ni le club, ni le contact avec la balle.'));
+  $('priority').replaceChildren(card);
+  $('advice').replaceChildren(...all.sort((a, b) => a.ok - b.ok).map(c =>
+    el('div', (c.ok ? '✅ ' : '🔴 ') + c.title + ' (' + VIEWS[c.view].toLowerCase() + ') — ' + c.text, 'card' + (c.ok ? '' : ' bad'))));
+  const past = read('gsi-historique') || [];
+  past.unshift({ date: new Date().toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }),
+    shot: $('shot').selectedOptions[0].text, views: Object.keys(shots).map(v => VIEWS[v].toLowerCase()).join(' + '),
+    ok: all.length - bad.length, total: all.length, priority: bad[0] ? bad[0].title : '' });
+  write('gsi-historique', past.slice(0, 50));
+  history_();
+}
+
+function history_() {
+  const past = read('gsi-historique') || [];
+  $('forget').hidden = !past.length;
+  $('history').replaceChildren(...(past.length ? past.map(p =>
+    el('div', p.date + ' · ' + p.shot + ' · ' + p.views + ' : ' + p.ok + '/' + p.total + ' au vert' + (p.priority ? ' · à travailler : ' + p.priority : ''), 'card'))
+    : [el('p', 'Aucune analyse pour le moment.')]));
+}
+$('forget').onclick = () => { if (confirm('Effacer tout l\'historique ?')) { write('gsi-historique', []); history_(); } };
+history_();
+
+const bestKey = view => ['gsi-meilleur', options.shot, view, options.hand, ...(shots[view].photo ? ['photo', options.moment] : [])].join('-');
+function resize(img) {
+  const scale = Math.min(1, 720 / Math.max(img.naturalWidth, img.naturalHeight));
+  canvas.width = Math.round(img.naturalWidth * scale);
+  canvas.height = Math.round(img.naturalHeight * scale);
+}
+
+async function keyImages(view) {
+  cur = view;
+  const s = shots[view];
+  if (s.photo) { resize(s.photo); render(); s.keys = [canvas.toDataURL('image/jpeg', .7)]; return; }
+  await open(s.url);
+  s.keys = [];
+  for (const k of ['address', 'top', 'impact']) {
+    const f = s.frames[s.result.phases[k]];
+    await seek(f.t); render();
+    s.keys.push(canvas.toDataURL('image/jpeg', .7));
+  }
+}
+
+function gallery() {
+  const s = shots[cur], best = read(bestKey(cur)), names = s.photo ? [options.moment === 'impact' ? 'Impact' : 'Adresse'] : KEY_NAMES(options.shot, cur);
+  $('keys').replaceChildren(...names.flatMap((name, i) => {
+    const pair = el('div', '', 'pair');
+    const fig = (src, cap) => { const f = el('figure'), img = new Image(); img.src = src; img.alt = cap; f.append(img, el('figcaption', cap)); return f; };
+    pair.append(fig(s.keys[i], 'Ce coup'));
+    if (best) pair.append(fig(best[i], 'Mon meilleur'));
+    return [el('p', name), pair];
+  }));
+}
+$('best').onclick = () => {
+  status(write(bestKey(cur), shots[cur].keys) ? 'Meilleur coup gardé. Les prochaines analyses seront comparées à celui-ci.' : 'Impossible de garder les images dans ce navigateur.');
+  gallery();
+};
+
+async function show(view) {
+  cur = view;
+  const s = shots[view];
+  if (s.photo) resize(s.photo); else await open(s.url);
+  $('player').hidden = $('save').hidden = !!s.photo;
+  $('savephoto').hidden = !s.photo;
+  $('tabs').replaceChildren(...Object.keys(shots).map(v => {
+    const b = el('button', VIEWS[v], v === view ? '' : 'alt');
+    b.onclick = () => lock(() => show(v));
+    return b;
+  }));
+  $('slider').max = s.duration;
+  $('download').replaceChildren();
+  if (s.photo) render(); else await go(s.frames[s.result.phases.address].t);
+  gallery();
+}
+
+async function lock(fn) {
+  if (busy) return;
+  busy = true;
+  try { await fn(); } catch (e) { status('Erreur : ' + e.message); }
+  busy = false;
+}
+
+async function go(t) {
+  t = Math.max(0, Math.min(t, shots[cur].duration - .01));
+  await seek(t); $('slider').value = t; render();
+}
+
+const nearest = t => shots[cur].frames.reduce((a, b) => Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a);
+
 function drawModel(frame) {
-  const P = $('ghost').checked && GolfAnalyse.modele(frames, result, frames.indexOf(frame), options);
+  const s = shots[cur];
+  const P = $('ghost').checked && GolfAnalyse.modele(s.frames, s.result, s.frames.indexOf(frame), options);
   if (!P) return;
   layer.width = canvas.width; layer.height = canvas.height;
   const torso = Math.hypot(P[11].x + P[12].x - P[23].x - P[24].x, P[11].y + P[12].y - P[23].y - P[24].y) / 2;
@@ -308,12 +495,14 @@ function drawModel(frame) {
   ctx.globalAlpha = .45; ctx.drawImage(layer, 0, 0); ctx.globalAlpha = 1;
 }
 
-function draw(frame) {
-  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-  if (!frame) return;
-  const bad = new Set(result.checks.filter(c => !c.ok).flatMap(c => c.joints));
-  drawModel(frame);
+function render() {
+  const s = shots[cur];
+  if (!s) return;
+  ctx.drawImage(s.photo || video, 0, 0, canvas.width, canvas.height);
+  const frame = s.photo ? s.frames[0] : nearest(video.currentTime);
+  const bad = new Set(s.result.checks.filter(c => !c.ok).flatMap(c => c.joints));
   const w = canvas.width / 120;
+  drawModel(frame);
   ctx.lineCap = 'round';
   for (const [a, b] of BONES) {
     ctx.strokeStyle = bad.has(a) && bad.has(b) ? '#ff3b30' : '#3ccf7a';
@@ -324,75 +513,91 @@ function draw(frame) {
     ctx.fillStyle = bad.has(i) ? '#ff3b30' : '#3ccf7a';
     ctx.beginPath(); ctx.arc(frame.p[i].x, frame.p[i].y, bad.has(i) ? w * 2 : w, 0, 7); ctx.fill();
   }
-  const titles = result.checks.filter(c => !c.ok).map(c => c.title);
   ctx.font = 'bold ' + Math.round(canvas.width / 22) + 'px sans-serif';
-  titles.forEach((t, i) => {
+  s.result.checks.filter(c => !c.ok).forEach((c, i) => {
     const y = (i + 1) * canvas.width / 16;
-    ctx.lineWidth = 4; ctx.strokeStyle = '#000'; ctx.strokeText('● ' + t, 10, y);
-    ctx.fillStyle = '#ff3b30'; ctx.fillText('● ' + t, 10, y);
+    ctx.lineWidth = 4; ctx.strokeStyle = '#000'; ctx.strokeText('● ' + c.title, 10, y);
+    ctx.fillStyle = '#ff3b30'; ctx.fillText('● ' + c.title, 10, y);
   });
-}
-
-const nearest = t => frames.reduce((a, b) => Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a);
-
-async function showResults() {
-  $('advice').replaceChildren(...result.checks.sort((a, b) => a.ok - b.ok).map(c => {
-    const d = document.createElement('div');
-    d.className = 'card' + (c.ok ? '' : ' bad');
-    d.textContent = (c.ok ? '✅ ' : '🔴 ') + c.title + ' — ' + c.text;
-    return d;
-  }));
-  $('keys').replaceChildren();
-  $('download').replaceChildren();
-  const names = $('shot').value !== 'putt' ? ['Adresse', 'Haut de la montée', 'Impact'] : $('view').value === 'face' ? ['Adresse', 'Fin du recul', 'Impact'] : ['Début', 'Milieu', 'Fin'];
-  for (const [key, name] of [['address', names[0]], ['top', names[1]], ['impact', names[2]]]) {
-    const f = frames[result.phases[key]];
-    await seek(f.t); draw(f);
-    const img = new Image(); img.src = canvas.toDataURL('image/jpeg', .85); img.alt = name;
-    const p = document.createElement('p'); p.textContent = name;
-    $('keys').append(p, img);
+  ctx.strokeStyle = '#ffe100'; ctx.lineWidth = Math.max(3, canvas.width / 180);
+  for (const m of draft ? [...s.marks, draft] : s.marks) {
+    ctx.beginPath();
+    if (m.type === 'line') { ctx.moveTo(m.a.x, m.a.y); ctx.lineTo(m.b.x, m.b.y); }
+    else ctx.arc(m.a.x, m.a.y, Math.hypot(m.b.x - m.a.x, m.b.y - m.a.y), 0, 7);
+    ctx.stroke();
   }
 }
 
-async function playCorrected() {
-  await seek(0);
+// Lecture, ralenti et image par image
+let stop = false;
+async function play(rate) {
+  if (video.currentTime >= shots[cur].duration - .1) await seek(0);
+  video.playbackRate = rate; stop = false;
   await video.play();
   await new Promise(res => {
     const tick = () => {
-      draw(nearest(video.currentTime));
-      if (video.ended || video.currentTime >= 15) { video.pause(); res(); }
+      render(); $('slider').value = video.currentTime;
+      if (stop || video.ended || video.currentTime >= shots[cur].duration) { video.pause(); res(); }
       else requestAnimationFrame(tick);
     };
     tick();
   });
 }
-
-$('replay').onclick = async () => { if (!busy) { busy = true; await playCorrected().catch(e => status(e.message)); busy = false; } };
-
-$('save').onclick = async () => {
-  if (busy) return;
-  if (!window.MediaRecorder || !canvas.captureStream) return status('Ce navigateur ne permet pas d\'enregistrer. Utilisez l\'enregistrement d\'écran.');
-  busy = true;
-  try {
-    const type = ['video/mp4', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
-    await seek(0); draw(nearest(0));
-    const rec = new MediaRecorder(canvas.captureStream(30), type ? { mimeType: type } : {});
-    const chunks = [];
-    rec.ondataavailable = e => chunks.push(e.data);
-    const stopped = new Promise(res => rec.onstop = res);
-    status('Création de la vidéo…');
-    rec.start();
-    await playCorrected();
-    rec.stop(); await stopped;
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob(chunks, { type: rec.mimeType }));
-    a.download = 'swing-corrige.' + (rec.mimeType.includes('mp4') ? 'mp4' : 'webm');
-    a.textContent = '⬇️ Enregistrer la vidéo corrigée';
-    $('download').replaceChildren(a);
-    status('Vidéo prête.');
-  } catch (e) { status('Erreur : ' + e.message); }
-  busy = false;
+$('replay').onclick = async () => {
+  if (!video.paused) { stop = true; return; }
+  $('replay').textContent = '⏸ Pause';
+  await lock(() => play(+$('speed').value));
+  $('replay').textContent = '▶ Lire';
 };
+$('speed').onchange = () => video.playbackRate = +$('speed').value;
+$('prev').onclick = () => lock(() => go(video.currentTime - 1 / 30));
+$('next').onclick = () => lock(() => go(video.currentTime + 1 / 30));
+let wanted = null;
+$('slider').oninput = async () => {
+  wanted = +$('slider').value;
+  if (busy) return;
+  await lock(async () => { while (wanted !== null) { const t = wanted; wanted = null; await seek(Math.min(t, shots[cur].duration - .01)); render(); } });
+};
+$('ghost').onchange = render;
+
+// Lignes et cercles tracés au doigt
+for (const id of ['line', 'circle']) $(id).onclick = () => {
+  tool = tool === id ? null : id;
+  for (const k of ['line', 'circle']) $(k).className = tool === k ? 'on' : 'alt';
+  canvas.classList.toggle('drawing', !!tool);
+};
+const point = e => { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height }; };
+canvas.onpointerdown = e => { if (!tool) return; canvas.setPointerCapture(e.pointerId); const p = point(e); draft = { type: tool, a: p, b: p }; };
+canvas.onpointermove = e => { if (!draft) return; draft.b = point(e); render(); };
+canvas.onpointerup = () => { if (!draft) return; if (Math.hypot(draft.b.x - draft.a.x, draft.b.y - draft.a.y) > 5) shots[cur].marks.push(draft); draft = null; render(); };
+canvas.onpointercancel = () => { draft = null; render(); };
+$('undo').onclick = () => { shots[cur].marks.pop(); render(); };
+$('clear').onclick = () => { shots[cur].marks = []; render(); };
+
+$('savephoto').onclick = () => {
+  const a = el('a', '⬇️ Enregistrer la photo corrigée');
+  a.href = canvas.toDataURL('image/jpeg', .9); a.download = 'photo-corrigee.jpg';
+  $('download').replaceChildren(a);
+};
+
+$('save').onclick = () => lock(async () => {
+  if (!window.MediaRecorder || !canvas.captureStream) return status('Ce navigateur ne permet pas d\'enregistrer. Utilisez l\'enregistrement d\'écran.');
+  const type = ['video/mp4', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+  await go(0);
+  const rec = new MediaRecorder(canvas.captureStream(30), type ? { mimeType: type } : {});
+  const chunks = [];
+  rec.ondataavailable = e => chunks.push(e.data);
+  const stopped = new Promise(res => rec.onstop = res);
+  status('Création de la vidéo…');
+  rec.start();
+  await play(+$('speed').value);
+  rec.stop(); await stopped;
+  const a = el('a', '⬇️ Enregistrer la vidéo corrigée');
+  a.href = URL.createObjectURL(new Blob(chunks, { type: rec.mimeType }));
+  a.download = 'swing-corrige.' + (rec.mimeType.includes('mp4') ? 'mp4' : 'webm');
+  $('download').replaceChildren(a);
+  status('Vidéo prête.');
+});
 </script>
 </body>
 </html>
