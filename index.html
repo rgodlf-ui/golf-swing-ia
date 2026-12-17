@@ -34,7 +34,7 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 <body>
 <main>
 <h1>⛳ Golf Swing IA</h1>
-<p>Version 11 : tracé du club</p>
+<p>Version 12 : points clés</p>
 <label for="shot">Coup</label>
 <select id="shot"><option value="swing">Grand swing</option><option value="approche">Approche / pitch</option><option value="chip">Chip (petit jeu)</option><option value="putt">Putt</option></select>
 <label for="club">Club</label>
@@ -50,6 +50,9 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 <p>Un seul fichier suffit, les deux angles donnent un bilan plus complet. Vidéo : un seul coup, 15 secondes maximum.</p>
 <details id="guide" style="margin-top:12px"><summary style="font-weight:700">📖 La bonne position avec ce club</summary><ul id="tips"></ul>
 <p>Repères publiés : <a href="https://golf.com/instruction/key-relationship-maintain-posture-golftec" target="_blank" rel="noopener">Golf.com (GOLFTEC)</a>, <a href="https://mygolfspy.com/news-opinion/golf-driver-setup-versus-golf-iron-setup/" target="_blank" rel="noopener">MyGolfSpy (driver et fer)</a>, <a href="https://www.golfmonthly.com/tips/iron-vs-wedge-set-up-what-are-the-differences-at-address" target="_blank" rel="noopener">Golf Monthly (fer et wedge)</a>.</p></details>
+<details id="keypoints" style="margin-top:12px"><summary style="font-weight:700">📚 Les points clés de ce coup</summary>
+<div id="points"></div>
+<p><small>Repères tirés de magazines et d'entraîneurs ; les chiffres des pros sont des moyennes, pas des obligations. Les exercices sont des propositions de l'application.</small></p></details>
 <button id="go" disabled>Analyser</button>
 <div id="status" role="status"></div>
 <video id="video" playsinline muted preload="auto" hidden></video>
@@ -411,6 +414,53 @@ const once = (node, ev) => new Promise((res, rej) => {
   node.addEventListener(ev, res, { once: true });
   node.addEventListener('error', () => rej(new Error('Vidéo illisible')), { once: true });
 });
+// Base des points clés : [coup, phase, point, repère, défaut, exercice, contrôle par l'appli, source, lien]
+const POINTS = [
+  ["T", "Prise", "Position des mains", "Environ 2 phalanges visibles sur la main avant ; les V pointent vers l'épaule arrière", "Prise forte (crochet) ou faible (slice)", "Regarder ses mains avant chaque balle", 0, "Golf Monthly", "https://golfmonthly.com/tips/how-to-grip-a-golf-club"],
+  ["T", "Prise", "Pression des mains", "4 à 5 sur une échelle de 10", "Mains crispées", "Serrer à 10, puis relâcher jusqu'à 4", 0, "TGW", "https://www.tgw.com/golf-guide/how-to-hold-a-golf-club-grip-fundamentals-every-golfer-must-know/"],
+  ["S", "Adresse", "Alignement", "Pieds, hanches et épaules parallèles à la ligne de jeu", "Corps aligné à droite ou à gauche", "Poser une canne au sol le long des pieds", 0, "Golf.com", "https://golf.com/instruction/struggling-with-swing-get-back-3-basics/"],
+  ["S", "Adresse", "Inclinaison vers l'avant", "Environ 40° chez les joueurs du circuit, depuis les hanches", "Buste trop droit ou dos rond", "Canne le long du dos : tête, haut du dos, bassin", 2, "GOLFTEC", "https://golf.com/instruction/key-relationship-maintain-posture-golftec"],
+  ["S", "Adresse", "Écartement des pieds", "Largeur d'épaules ; 8 à 15 cm de plus au driver qu'au fer 7", "Trop large (balancement) ou trop étroit (équilibre)", "Deux repères au sol", 2, "Golf.com", "https://golf.com/instruction/driving/right-way-pressure-shift-longer-drives/"],
+  ["S", "Adresse", "Inclinaison de côté", "Buste penché à l'opposé de la cible, surtout au driver", "Buste penché vers la cible", "Épaule arrière plus basse devant un miroir", 2, "Golf Digest", "https://www.golfdigest.com/story/useful-golf-swingfacts-sportsbox-ai-graph"],
+  ["S", "Montée", "Rotation des hanches", "Environ 44°", "Hanches bloquées", "Ouvrir un peu le pied arrière", 0, "Golf.com", "https://golf.com/instruction/numbers-golfers-backswing-checkpoints/"],
+  ["S", "Haut de la montée", "Rotation des épaules", "Environ 89° chez les bons joueurs", "Montée faite avec les bras seuls", "Dos tourné vers la cible", 0, "Golf.com", "https://golf.com/instruction/numbers-golfers-backswing-checkpoints/"],
+  ["S", "Haut de la montée", "Bascule des épaules", "Environ 36° ; golfeurs à gros handicap : 29°", "Rotation à plat, on se redresse", "Épaule avant qui descend vers le sol", 1, "GOLFTEC", "https://golf.com/instruction/golftec-golf-swing-formula-tilt-turn-bend/"],
+  ["S", "Montée", "Déplacement du bassin", "Les pros : environ 10 cm vers la cible ; gros handicaps : 6,5 cm", "Balancement à l'opposé de la cible", "Canne plantée contre la hanche arrière", 2, "Golf Digest", "https://www.golfdigest.com/story/swing-by-numbers-new-study-unlocks-6-swing-secrets"],
+  ["S", "Montée", "Appui sur le pied arrière", "Au driver, au moins 80 % de la pression (mesure sur plateforme)", "Poids resté sur le pied avant", "Monter en sentant l'intérieur du pied arrière", 1, "GolfWRX", "https://www.golfwrx.com/?p=372764"],
+  ["S", "Descente", "Chemin du club", "Le club ne passe pas par-dessus le plan de la montée", "Over the top : balle tirée ou slice", "Commencer la descente par le bas du corps", 1, "Golf.com", "https://golf.com/?p=15466574"],
+  ["S", "Descente", "Angle des poignets", "Angle gardé le plus longtemps possible", "Casting : angle lâché trop tôt", "Amener le manche vers la balle avant de lâcher", 0, "Golf Monthly", "https://golfmonthly.com/tips/7-simple-faults-killing-power-175572"],
+  ["S", "Descente", "Posture conservée", "La flexion des hanches reste la même", "Extension précoce : bassin qui va vers la balle", "Fesses contre un mur pendant des swings à vide", 2, "GolfWRX", "https://www.golfwrx.com/194659/three-common-swing-faults-early-extension/"],
+  ["S", "Impact", "Hanches ouvertes", "36° ou plus chez les pros ; environ 20° chez les gros handicaps", "Hanches qui s'arrêtent, bras seuls", "Finir la boucle de ceinture vers la cible", 0, "GOLFTEC", "https://golf.com/instruction/golftec-golf-swing-formula-tilt-turn-bend/"],
+  ["S", "Impact", "Bassin vers la cible", "Environ 4 cm chez les pros et petits handicaps", "Bassin resté en arrière ou glissé trop loin", "Swings lents en finissant sur la jambe avant", 2, "Golf.com", "https://golf.com/instruction/3-differences-pro-golfers-amateurs-impact/"],
+  ["S", "Impact", "Appui sur le pied avant", "Au driver, au moins 80 % de la pression", "Poids resté en arrière", "Frapper puis lever le talon arrière", 1, "GolfWRX", "https://www.golfwrx.com/?p=372764"],
+  ["S", "Traversée", "Extension du bras avant", "Bras avant allongé après l'impact", "Chicken wing : coude plié et écarté", "Serviette sous les deux aisselles", 2, "IOL", "https://iol.co.za/thepost/sport/2026-07-08-how-to-fix-the-golf-chicken-wing-drills-to-improve-swing-extension/"],
+  ["S", "Finish", "Buste en fin de geste", "Environ 32° d'arc vers l'arrière chez les pros ; 3° chez les gros handicaps", "Finir courbé ou sans rotation", "Tenir le finish trois secondes", 0, "GOLFTEC", "https://golf.com/instruction/golftec-golf-swing-formula-tilt-turn-bend/"],
+  ["C", "Adresse", "Pieds au chip", "Serrés et un peu ouverts", "Pieds trop écartés", "Un écart d'une tête de club entre les talons", 2, "Golf.com", "https://golf.com/instruction/short-game/four-steps-nail-chipping-setup/"],
+  ["C", "Adresse", "Poids au chip", "55 à 65 % sur le pied avant, pas davantage", "Poids en arrière (grattes, tops) ou excès vers l'avant", "Vérifier que le talon arrière se lève facilement", 1, "MyGolfSpy", "https://mygolfspy.com/news-opinion/instruction/can-your-weight-be-too-far-forward-when-chipping/"],
+  ["C", "Adresse", "Épaules au chip", "À peu près de niveau, épaule avant au-dessus du pied avant", "Buste penché à l'opposé de la cible", "Boutons de chemise légèrement devant la balle", 2, "Golf Digest", "https://www.golfdigest.com/story/the-right-way-to-chip"],
+  ["A", "Geste", "Amplitude au pitch", "Pieds un peu plus étroits que les hanches, mains un peu devant ; genou à genou", "Geste trop long puis freiné", "Dix balles genou à genou", 1, "Golf Digest", "https://www.golfdigest.com/story/short-game-strategy-chipping-it-close-starts-with-having-a-plan"],
+  ["P", "Adresse", "Position au putting", "Yeux au-dessus de la balle, mains sous les épaules, poids réparti", "Yeux trop loin de la ligne", "Lâcher une balle depuis l'œil", 1, "Human Kinetics", "https://canada.humankinetics.com/blogs/excerpt/putting-techniques"],
+  ["P", "Geste", "Balancier des épaules", "Les épaules font le mouvement, poignets calmes, buste stable", "Coup de poignet, tête qui bouge", "Pièce sous la balle, la regarder après le coup", 2, "Human Kinetics", "https://us.humankinetics.com/blogs/excerpt/putting-techniques"],
+  ["P", "Geste", "Rythme au putting", "La frappe dure environ deux fois moins que la montée", "Montée trop longue puis freinage", "Compter « un et deux »", 2, "PGA", "https://www.pga.com/story/four-tips-to-help-you-make-more-putts"],
+  ["B", "Adresse", "Face au bunker", "Face ouverte avant de prendre la prise", "Mains tournées après la prise pour ouvrir la face", "Ouvrir la face, puis placer les mains", 0, "GolfWRX", "https://www.golfwrx.com/634146/golf-101-how-to-hit-a-bunker-shot/"],
+  ["B", "Impact", "Entrée dans le sable", "Environ 2,5 cm derrière la balle, avec de la vitesse", "Freiner ou toucher la balle en premier", "Tracer un trait dans le sable et le frapper", 0, "GolfWRX", "https://www.golfwrx.com/634146/golf-101-how-to-hit-a-bunker-shot/"]
+];
+const SHOTS = { swing: 'TS', approche: 'TAB', chip: 'TC', putt: 'P' };
+const SEEN = ['👁️ À contrôler vous-même', '🟠 Vérifié en partie par l\'appli', '✅ Vérifié par l\'appli'];
+function keyPoints() {
+  const nodes = [];
+  let phase = '';
+  for (const [shot, step, name, good, fault, drill, seen, source, url] of POINTS.filter(p => SHOTS[$('shot').value].includes(p[0]))) {
+    const title = shot === 'B' ? 'Bunker' : step;
+    if (title !== phase) nodes.push(el('h3', phase = title));
+    const card = el('div', '', 'card'), link = el('a', 'Source : ' + source);
+    link.href = url; link.target = '_blank'; link.rel = 'noopener';
+    card.append(el('strong', name), el('p', good), el('p', 'Défaut : ' + fault), el('p', 'Exercice : ' + drill), el('small', SEEN[seen] + ' · '), link);
+    nodes.push(card);
+  }
+  $('points').replaceChildren(...nodes);
+}
+$('shot').onchange = keyPoints;
 const read = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
 const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
 
@@ -566,6 +616,7 @@ function history_() {
 }
 $('forget').onclick = () => { if (confirm('Effacer tout l\'historique ?')) { write('gsi-historique', []); history_(); } };
 history_();
+keyPoints();
 
 const bestKey = view => ['gsi-meilleur', options.shot, view, options.hand, ...(shots[view].photo ? ['photo', options.moment] : [])].join('-');
 function resize(img) {
