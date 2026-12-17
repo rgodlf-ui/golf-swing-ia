@@ -151,7 +151,7 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
   }
 
   // Écartement des chevilles rapporté à la largeur des épaules (repères indicatifs)
-  const CLUBS = { driver: [1.4, 2, 'un driver'], bois: [1.3, 1.85, 'un bois ou un hybride'], fer: [1.15, 1.7, 'un fer long ou moyen'], court: [1, 1.65, 'un fer court'], wedge: [.8, 1.6, 'un wedge'] };
+  const CLUBS = { driver: [1.25, 1.9, 'un driver'], bois: [1.25, 1.7, 'un bois ou un hybride'], fer: [1, 1.65, 'un fer long ou moyen'], court: [.9, 1.65, 'un fer court'], wedge: [.8, 1.6, 'un wedge'] };
   const stanceRange = (shot, club) => shot === 'swing' ? CLUBS[club || 'fer'] : { putt: [.6, 1.2, 'un putt'], chip: [.3, .9, 'un chip'], approche: [.6, 1.2, 'une approche'] }[shot];
 
   // Buste vu de face : inclinaison à l'opposé de la cible, en degrés
@@ -317,7 +317,7 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
       const knee = angle(p[lead[3]], p[lead[4]], p[lead[5]]);
       add(knee >= 145 && knee <= 168, lead.slice(3), 'Genoux à l\'adresse', 'Flexion correcte.', knee > 168 ? 'Jambes trop raides. Fléchissez légèrement les genoux.' : 'Genoux trop fléchis. Redressez un peu les jambes.', deg(knee));
       const l = lean(p);
-      const [min, max] = shot === 'swing' ? [30, 48] : [28, 50];
+      const [min, max] = shot === 'swing' ? [25, 48] : [28, 50];
       add(l >= min && l <= max, [11, 12, 23, 24], 'Posture à l\'adresse', 'Le buste est bien incliné.', l < min ? 'Buste trop droit. Penchez-vous depuis les hanches.' : 'Buste trop penché. Redressez-vous un peu.', deg(l));
       const weight = p[31] && weightCheck(p);
       if (weight) checks.push(weight);
