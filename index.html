@@ -34,6 +34,7 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 <body>
 <main>
 <h1>⛳ Golf Swing IA</h1>
+<p>Version 11 : tracé du club</p>
 <label for="shot">Coup</label>
 <select id="shot"><option value="swing">Grand swing</option><option value="approche">Approche / pitch</option><option value="chip">Chip (petit jeu)</option><option value="putt">Putt</option></select>
 <label for="club">Club</label>
@@ -62,6 +63,10 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 <div class="row"><button id="prev" class="alt">◀ Image</button><button id="replay">▶ Lire</button><button id="next" class="alt">Image ▶</button></div>
 <label for="speed">Vitesse</label>
 <select id="speed"><option value="1">Normale</option><option value="0.5">Ralenti ½</option><option value="0.25" selected>Ralenti ¼</option></select>
+</div>
+<div id="clubpath">
+<button id="trace" class="alt">🏌️ Tracer le trajet du club</button>
+<div class="row" id="tracebar" hidden><button id="tskip" class="alt">Club invisible</button><button id="tundo" class="alt">Annuler le point</button><button id="tclear" class="alt">Effacer le tracé</button></div>
 </div>
 <div class="row"><button id="line" class="alt">╱ Ligne</button><button id="circle" class="alt">◯ Cercle</button></div>
 <div class="row"><button id="undo" class="alt">Annuler le trait</button><button id="clear" class="alt">Tout effacer</button></div>
@@ -389,7 +394,7 @@ const PRIORITY = [
 const rank = c => PRIORITY.findIndex(p => c.title.startsWith(p[0]));
 const KEY_NAMES = (shot, view) => shot !== 'putt' ? ['Adresse', 'Haut de la montée', 'Impact'] : view === 'face' ? ['Adresse', 'Fin du recul', 'Impact'] : ['Début', 'Milieu', 'Fin'];
 
-let landmarker, shots = {}, cur = null, busy = false, clock = 0, draft = null, options;
+let landmarker, shots = {}, cur = null, busy = false, clock = 0, draft = null, options, tracing = false, aim = null;
 
 const status = t => $('status').textContent = t;
 const COMMON = ['Penchez le buste depuis les hanches (environ 40° chez les joueurs du circuit), dos droit.', 'Genoux légèrement fléchis, bras qui pendent sous les épaules.'];
@@ -508,6 +513,7 @@ async function analyseVideo(view, file) {
 $('go').onclick = async () => {
   if (busy) return;
   busy = true; $('go').disabled = true; $('result').hidden = true;
+  setTracing(false);
   try {
     video.play().then(() => video.pause()).catch(() => {});
     await load();
@@ -599,6 +605,8 @@ $('best').onclick = () => {
 async function show(view) {
   cur = view;
   const s = shots[view];
+  setTracing(false);
+  $('clubpath').hidden = !!s.photo;
   canvas.classList.toggle('drawing', !!s.marks.length);
   if (s.photo) resize(s.photo); else await open(s.url);
   $('player').hidden = $('save').hidden = !!s.photo;
@@ -671,6 +679,7 @@ function render() {
     ctx.lineWidth = 4; ctx.strokeStyle = '#000'; ctx.strokeText('● ' + c.title, 10, y);
     ctx.fillStyle = '#ff3b30'; ctx.fillText('● ' + c.title, 10, y);
   });
+  drawClub(s);
   ctx.strokeStyle = '#ffe100'; ctx.lineWidth = Math.max(3, canvas.width / 180);
   for (const m of s.marks) {
     ctx.beginPath();
@@ -714,6 +723,86 @@ $('slider').oninput = async () => {
 };
 $('ghost').onchange = render;
 
+// Trajet du club : le joueur pointe la tête du club, image après image
+function drawClub(s) {
+  if (s.photo) return;
+  const now = tracing ? Infinity : video.currentTime + .02;
+  const pts = (s.club || []).filter(q => q.t <= now);
+  const top = s.frames[s.result.phases.top].t + .001, w = Math.max(3, canvas.width / 140);
+  ctx.lineCap = ctx.lineJoin = 'round';
+  for (let i = 1; i < pts.length; i++) {
+    // courbe lisse passant par tous les points (Catmull-Rom)
+    const a = pts[Math.max(0, i - 2)], b = pts[i - 1], c = pts[i], d = pts[Math.min(pts.length - 1, i + 1)];
+    ctx.strokeStyle = c.t <= top ? '#ff9f1c' : '#e040fb'; ctx.lineWidth = w;
+    ctx.beginPath(); ctx.moveTo(b.x, b.y);
+    ctx.bezierCurveTo(b.x + (c.x - a.x) / 6, b.y + (c.y - a.y) / 6, c.x - (d.x - b.x) / 6, c.y - (d.y - b.y) / 6, c.x, c.y);
+    ctx.stroke();
+  }
+  const dot = (q, r) => { ctx.fillStyle = q.t <= top ? '#ff9f1c' : '#e040fb'; ctx.beginPath(); ctx.arc(q.x, q.y, r, 0, 7); ctx.fill(); };
+  if (tracing) pts.forEach(q => dot(q, w));
+  else if (pts.length) dot(pts[pts.length - 1], w * 1.6);
+  if (aim) {
+    const r = canvas.width / 30;
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath();
+    ctx.arc(aim.x, aim.y, r, 0, 7);
+    ctx.moveTo(aim.x - r * 2, aim.y); ctx.lineTo(aim.x + r * 2, aim.y);
+    ctx.moveTo(aim.x, aim.y - r * 2); ctx.lineTo(aim.x, aim.y + r * 2);
+    ctx.stroke();
+  }
+}
+
+function setTracing(on) {
+  tracing = on; aim = null;
+  $('trace').textContent = on ? '✅ Terminer le tracé' : '🏌️ Tracer le trajet du club';
+  $('tracebar').hidden = !on;
+  canvas.classList.toggle('drawing', on || !!shots[cur]?.marks.length);
+}
+
+const HELP = 'Posez le doigt sur la tête du club, ajustez la croix, puis relâchez. La vidéo avance toute seule.';
+
+// Pas fin pendant la descente, où le club va le plus vite
+async function advance() {
+  const s = shots[cur], t = video.currentTime;
+  const top = s.frames[s.result.phases.top].t, impact = s.frames[s.result.phases.impact].t;
+  if (t >= s.duration - .05) return status('Fin de la vidéo. Appuyez sur « Terminer le tracé ».');
+  await lock(() => go(t + (t >= top - .001 && t < impact + .1 ? 1 / 30 : .1)));
+}
+
+function addPoint(p) {
+  const s = shots[cur], t = video.currentTime;
+  s.club = [...(s.club || []).filter(q => Math.abs(q.t - t) > .02), { t, x: p.x, y: p.y }].sort((a, b) => a.t - b.t);
+  status(s.club.length + ' point' + (s.club.length > 1 ? 's' : '') + ' placé' + (s.club.length > 1 ? 's' : '') + '. ' + HELP);
+}
+
+$('trace').onclick = () => lock(async () => {
+  const s = shots[cur];
+  if (!s || s.photo) return;
+  if (tracing) {
+    setTracing(false);
+    await go(s.frames[s.result.phases.address].t);
+    return status(s.club?.length > 1 ? 'Tracé gardé. Appuyez sur « Lire » pour voir le club avancer (orange : montée, violet : descente).' : 'Tracé terminé : il faut au moins deux points.');
+  }
+  setTracing(true);
+  const last = s.club?.[s.club.length - 1];
+  await go(last ? last.t : s.frames[s.result.phases.address].t);
+  status(HELP);
+  canvas.scrollIntoView({ block: 'start', behavior: 'smooth' });
+});
+$('tskip').onclick = () => { if (!busy) advance(); };
+$('tundo').onclick = () => lock(async () => {
+  const q = shots[cur]?.club?.pop();
+  if (!q) return status('Aucun point à annuler.');
+  await go(q.t);
+  status('Point annulé. Replacez-le.');
+});
+$('tclear').onclick = () => lock(async () => {
+  const s = shots[cur];
+  if (!s) return;
+  s.club = [];
+  await go(s.frames[s.result.phases.address].t);
+  status('Tracé effacé. ' + HELP);
+});
+
 // Lignes et cercles : le bouton pose la forme, le doigt la déplace
 function addMark(type) {
   const s = shots[cur];
@@ -745,10 +834,15 @@ function grab(p) {
 canvas.onpointerdown = e => {
   if (!shots[cur]) return;
   const p = point(e);
+  if (tracing) {
+    if (busy || !video.paused) return;
+    aim = p; canvas.setPointerCapture(e.pointerId); return render();
+  }
   draft = grab(p);
   if (draft) { draft.last = p; canvas.setPointerCapture(e.pointerId); }
 };
 canvas.onpointermove = e => {
+  if (aim) { aim = point(e); return render(); }
   if (!draft) return;
   const p = point(e), dx = p.x - draft.last.x, dy = p.y - draft.last.y, m = draft.m;
   const move = q => ({ x: q.x + dx, y: q.y + dy });
@@ -759,8 +853,13 @@ canvas.onpointermove = e => {
   draft.last = p;
   render();
 };
-canvas.onpointerup = canvas.onpointercancel = () => { draft = null; };
-const unlockScroll = () => canvas.classList.toggle('drawing', !!shots[cur]?.marks.length);
+canvas.onpointerup = () => {
+  draft = null;
+  if (!aim) return;
+  addPoint(aim); aim = null; render(); advance();
+};
+canvas.onpointercancel = () => { draft = null; aim = null; render(); };
+const unlockScroll = () => canvas.classList.toggle('drawing', tracing || !!shots[cur]?.marks.length);
 $('undo').onclick = () => { if (!shots[cur]?.marks.length) return status('Aucun trait à annuler.'); shots[cur].marks.pop(); unlockScroll(); render(); status('Dernier trait annulé.'); };
 $('clear').onclick = () => { if (!shots[cur]) return; shots[cur].marks = []; unlockScroll(); render(); status('Traits effacés.'); };
 
@@ -773,6 +872,7 @@ $('savephoto').onclick = () => {
 $('save').onclick = () => lock(async () => {
   if (!window.MediaRecorder || !canvas.captureStream) return status('Ce navigateur ne permet pas d\'enregistrer. Utilisez l\'enregistrement d\'écran.');
   const type = ['video/mp4', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+  setTracing(false);
   await go(0);
   const rec = new MediaRecorder(canvas.captureStream(30), type ? { mimeType: type } : {});
   const chunks = [];
