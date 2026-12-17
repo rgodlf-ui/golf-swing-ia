@@ -166,6 +166,16 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
       text: (t > high ? 'Buste trop penché vers l\'arrière pour ' + name + (club !== 'driver' && t > 7 ? ' : c\'est une posture de driver. Redressez-le, tête au-dessus de la balle.' : '.') : t < low ? 'Buste pas assez incliné à l\'opposé de la cible pour ' + name + '.' : 'Adaptée à ' + name + '.') + ' (mesuré : ' + Math.round(t) + '°)' };
   }
 
+  // Poids vu de derrière : milieu épaules-bassin rapporté au pied (0 = talon, 1 = pointe)
+  function weightCheck(p) {
+    const x = i => (p[i].x + p[i + 1].x) / 2;
+    const heel = x(29), toe = x(31), torso = dist(mid(p[11], p[12]), mid(p[23], p[24]));
+    if (Math.abs(toe - heel) < torso * .08) return null;
+    const k = ((x(11) + x(23)) / 2 - heel) / (toe - heel);
+    return { ok: k >= .15 && k <= 1, joints: [27, 28], title: 'Poids',
+      text: k < .15 ? 'Le poids semble sur les talons. Ramenez la pression sous les lacets.' : k > 1 ? 'Le poids semble sur la pointe des pieds. Ramenez la pression sous les lacets.' : 'Il paraît bien réparti sur les pieds (estimation).' };
+  }
+
   function analyse(frames, opts) {
     const { shot, view, hand } = opts;
     // opts.club précise l'écartement attendu
@@ -189,6 +199,10 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
       add(sway > -.2, [23, 24], 'top', 'Bassin à la montée', 'Pas de glissement marqué.', 'Le bassin glisse vers l\'arrière. Tournez au lieu de vous déplacer.');
       const shift = (mid(I[23], I[24]).x - mid(A[23], A[24]).x) * dir / torso;
       add(shift > (shot === 'swing' ? .08 : -.03), [23, 24, lead.k], 'impact', 'Appui à l\'impact', 'Le bassin est bien revenu vers la jambe avant.', 'Le poids semble rester en arrière. Amenez le bassin sur la jambe avant avant de toucher la balle.');
+      if (shot === 'swing') {
+        const s = mid(T[11], T[12]), hp = mid(T[23], T[24]);
+        add((s.x - hp.x) * dir / torso < .06, [11, 12, 23, 24], 'top', 'Pivot inversé', 'Le buste ne bascule pas vers la cible en haut.', 'En haut de la montée, le buste penche vers la cible. Chargez la jambe arrière en gardant le buste derrière la balle.');
+      }
       const arm = angle(I[lead.s], I[lead.e], I[lead.w]);
       add(arm > 150, [lead.s, lead.e, lead.w], 'impact', 'Bras avant', 'Il est bien tendu à l\'impact.', 'Il se plie à l\'impact. Laissez le bras avant s\'allonger vers la cible.');
       out.push({ ...tiltCheck(A, opts), phase: 'address' });
@@ -198,6 +212,12 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
     } else {
       const knee = angle(A[lead.h], A[lead.k], A[lead.a]);
       add(knee > 135 && knee < 172, [lead.h, lead.k, lead.a], 'address', 'Genoux à l\'adresse', 'Flexion correcte.', knee >= 172 ? 'Jambes trop raides. Fléchissez légèrement les genoux.' : 'Genoux trop fléchis. Redressez un peu les jambes.');
+      const weight = A[31] && weightCheck(A);
+      if (weight) out.push({ ...weight, phase: 'address' });
+      if (shot === 'swing') {
+        const t = hand === 'D' ? [24, 26, 28] : [23, 25, 27];
+        add(angle(T[t[0]], T[t[1]], T[t[2]]) < 175, t, 'top', 'Genou arrière', 'Il garde de la flexion en haut de la montée.', 'Il se verrouille en haut de la montée. Gardez la jambe arrière souple.');
+      }
       const lost = lean(A) - lean(I);
       add(lost < 10, [11, 12, 23, 24], 'impact', 'Posture à l\'impact', 'L\'inclinaison du buste est conservée.', 'Le buste se redresse. Gardez l\'inclinaison de l\'adresse jusqu\'après l\'impact.');
     }
@@ -299,6 +319,8 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
       const l = lean(p);
       const [min, max] = shot === 'swing' ? [30, 48] : [28, 50];
       add(l >= min && l <= max, [11, 12, 23, 24], 'Posture à l\'adresse', 'Le buste est bien incliné.', l < min ? 'Buste trop droit. Penchez-vous depuis les hanches.' : 'Buste trop penché. Redressez-vous un peu.', deg(l));
+      const weight = p[31] && weightCheck(p);
+      if (weight) checks.push(weight);
       const ear = mid(p[7], p[8]), neck = angle(ear, sh, hips);
       add(neck > 140, [0, 11, 12], 'Nuque', 'La tête prolonge bien le dos.', 'La tête tombe vers le sol. Relevez un peu le menton.', deg(neck));
       if (shot !== 'putt') {
@@ -309,7 +331,30 @@ canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
     return { phases: { address: 0, top: 0, impact: 0 }, checks };
   }
 
-  root.GolfAnalyse = { analyse, phases, modele, photo };
+  // Dos rond : bombement du contour du dos, mesuré sur la silhouette (vue de derrière)
+  function backCurve(mask, w, h, p) {
+    const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    const S = mid(p[11], p[12]), H = mid(p[23], p[24]);
+    const L = Math.hypot(S.x - H.x, S.y - H.y), face = Math.sign(p[0].x - H.x) || 1;
+    let nx = -(S.y - H.y) / L, ny = (S.x - H.x) / L;
+    if (nx * face > 0) { nx = -nx; ny = -ny; }
+    const inside = (x, y) => x >= 0 && y >= 0 && x < w && y < h && mask[Math.floor(y) * w + Math.floor(x)] > .5;
+    const pts = [];
+    for (let k = .2; k <= .951; k += .05) {
+      const x = H.x + (S.x - H.x) * k, y = H.y + (S.y - H.y) * k;
+      if (!inside(x, y)) return null;
+      let t = 0;
+      while (t < L * .7 && inside(x + nx * t, y + ny * t)) t++;
+      if (t >= L * .7) return null;
+      pts.push({ x: x + nx * t, y: y + ny * t });
+    }
+    const a = pts[0], b = pts[pts.length - 1], c = Math.hypot(b.x - a.x, b.y - a.y);
+    let ux = -(b.y - a.y) / c, uy = (b.x - a.x) / c;
+    if (ux * nx + uy * ny < 0) { ux = -ux; uy = -uy; }
+    return { curve: Math.max(...pts.map(q => (q.x - a.x) * ux + (q.y - a.y) * uy)) / c, pts };
+  }
+
+  root.GolfAnalyse = { analyse, phases, modele, photo, backCurve };
   if (typeof module !== 'undefined') module.exports = root.GolfAnalyse;
 })(typeof window !== 'undefined' ? window : globalThis);
 </script>
@@ -323,6 +368,10 @@ const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[
 const VIEWS = { face: 'De face', axe: 'De derrière' };
 const PRIORITY = [
   ['Inclinaison', 'Face à un miroir, posez un club du sternum vers le sol : avec un fer court il doit viser le milieu des pieds.'],
+  ['Dos', 'Tenez un club le long du dos, touchant la tête, le haut du dos et le bassin, puis penchez-vous sans perdre ces trois contacts.'],
+  ['Poids', 'À l\'adresse, soulevez les orteils puis les talons, et arrêtez-vous avec la pression sous les lacets.'],
+  ['Pivot', 'Montez dix fois lentement en gardant le sternum derrière la balle et en sentant l\'intérieur du pied arrière.'],
+  ['Genou arrière', 'Montez dix fois avec une balle de tennis sous l\'extérieur du pied arrière, genou toujours souple.'],
   ['Nuque', 'Dix adresses devant un miroir, de profil, en gardant la nuque dans le prolongement du dos.'],
   ['Bras à l\'adresse', 'Penchez-vous, laissez les bras tomber, puis joignez les mains là où elles pendent.'],
   ['Équilibre', 'À l\'adresse, balancez-vous d\'un pied à l\'autre puis arrêtez-vous au milieu.'],
@@ -391,6 +440,28 @@ async function open(url) {
   canvas.height = Math.round(video.videoHeight * scale);
 }
 
+// Ajoute le contrôle du dos à partir de la silhouette de l'image affichée sur le canvas
+async function checkBack(result) {
+  try {
+    await landmarker.setOptions({ runningMode: 'IMAGE', outputSegmentationMasks: true });
+    const r = landmarker.detect(canvas);
+    const mask = r.segmentationMasks && r.segmentationMasks[0];
+    if (!mask || !r.landmarks.length) return null;
+    const p = r.landmarks[0].map(q => ({ x: q.x * mask.width, y: q.y * mask.height }));
+    const back = GolfAnalyse.backCurve(mask.getAsFloat32Array(), mask.width, mask.height, p);
+    const kx = canvas.width / mask.width, ky = canvas.height / mask.height;
+    mask.close();
+    if (!back) return null;
+    const ok = back.curve < .08;
+    result.checks.push({ ok, joints: [], title: 'Dos rond', text: (ok ? 'Le dos paraît plat.' : 'Le dos est arrondi. Basculez depuis les hanches, poitrine sortie, dos long.') + ' (bombement mesuré : ' + Math.round(back.curve * 100) + ' %)' });
+    return { ok, pts: back.pts.map(q => ({ x: q.x * kx, y: q.y * ky })) };
+  } catch (e) {
+    return null;
+  } finally {
+    await landmarker.setOptions({ runningMode: 'VIDEO', outputSegmentationMasks: false });
+  }
+}
+
 async function analysePhoto(view, file) {
   const url = URL.createObjectURL(file), img = new Image();
   img.src = url;
@@ -405,7 +476,9 @@ async function analysePhoto(view, file) {
   if (!r.landmarks.length) return null;
   const p = r.landmarks[0].map(q => ({ x: q.x * canvas.width, y: q.y * canvas.height }));
   const result = GolfAnalyse.photo(p, { ...options, view });
-  return result && { url, photo: img, frames: [{ t: 0, p }], result, duration: 0, marks: [] };
+  if (!result) return null;
+  const back = view === 'axe' && options.moment === 'address' ? await checkBack(result) : null;
+  return { url, photo: img, frames: [{ t: 0, p }], result, back, duration: 0, marks: [] };
 }
 
 async function analyseVideo(view, file) {
@@ -420,7 +493,16 @@ async function analyseVideo(view, file) {
     status(VIEWS[view] + ' : analyse ' + Math.round(100 * t / duration) + ' %');
   }
   const result = GolfAnalyse.analyse(frames, { ...options, view });
-  return result && { url, frames, result, duration, marks: [] };
+  if (!result) return null;
+  let back = null;
+  if (view === 'axe') {
+    const t = frames[result.phases.address].t;
+    await seek(t);
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    back = await checkBack(result);
+    if (back) back.t = t;
+  }
+  return { url, frames, result, back, duration, marks: [] };
 }
 
 $('go').onclick = async () => {
@@ -568,6 +650,11 @@ function render() {
   const bad = new Set(s.result.checks.filter(c => !c.ok).flatMap(c => c.joints));
   const w = canvas.width / 120;
   drawModel(frame);
+  if (s.back && (s.photo || Math.abs(video.currentTime - s.back.t) < .2)) {
+    ctx.strokeStyle = s.back.ok ? '#3ccf7a' : '#ff3b30'; ctx.lineWidth = w * 1.5; ctx.beginPath();
+    for (const q of s.back.pts) ctx.lineTo(q.x, q.y);
+    ctx.stroke();
+  }
   ctx.lineCap = 'round';
   for (const [a, b] of BONES) {
     ctx.strokeStyle = bad.has(a) && bad.has(b) ? '#ff3b30' : '#3ccf7a';
